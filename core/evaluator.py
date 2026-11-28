@@ -8,7 +8,7 @@ import logging
 
 from config import ALERT_STATE, TIMEFRAME_PRESETS
 from analysis import add_indicators, compute, View, default_config
-from strategies import STRATEGIES, active_strategies, get_params, get_runtime, MarketData
+from strategies import STRATEGIES, active_strategies, active_entries, get_params, get_runtime, MarketData
 from core.db import log_signal_to_db, get_recent_trades_for_chart, set_signal_status
 from core.mt5 import fetch_candles, get_broker_utc_offset_seconds
 from core.execution import request_execution, trade_slot_blocker, calc_risk_lots
@@ -214,11 +214,11 @@ def evaluate_signals(a, signals_allowed=True):
     """
     Runs every strategy that is inside its schedule window, in schedule order (= priority: the first signal
     to claim the one-trade slot executes, later ones become alert-only).
-    signals_allowed=False (a signal-scope guard blocked: SL cooldown, volume filter, ...) still lets
-    heads-up pings through, but evaluate() is not called.
+    signals_allowed=False (a signal-scope guard blocked: SL cooldown, ...) still lets heads-up pings
+    through, but evaluate() is not called.
     """
-    active = active_strategies()
-    active_keys = {s.key for s in active}
+    entries = active_entries()
+    active_keys = {s.key for s, _ in entries}
     for key in STRATEGIES:                 # sleeping strategies forget dedup/debounce so they start clean next window
         if key not in active_keys:
             get_runtime(key).clear()
@@ -226,8 +226,8 @@ def evaluate_signals(a, signals_allowed=True):
     signals, watches = [], []
     watch_on = ALERT_STATE.get("setup_forming_enabled", True)
 
-    for strat in active:
-        view = {**a, "ctx": a.get("ctxs", {}).get(strat.key)}     # this strategy's own ctx under the usual key
+    for strat, window in entries:
+        view = {**a, "ctx": a.get("ctxs", {}).get(strat.key), "window": window}
         p, mem = get_params(strat.key), get_runtime(strat.key)
 
         if watch_on:

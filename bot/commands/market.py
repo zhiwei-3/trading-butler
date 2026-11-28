@@ -15,7 +15,7 @@ from core.news_engine import fetch_economic_events
 from core.evaluator import analyze_market
 from core.guards.spread import pips_of_spread
 from charts import generate_chart_snapshot
-from strategies import active_strategies, get_params
+from strategies import active_strategies, get_params, active_entries
 from ._common import admin_only, md_safe
 
 
@@ -306,8 +306,8 @@ async def diagnose_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         ob_status = f"Bearish OB @ ${ob.get('ob_level')}"
 
     blocks = []
-    for strat in active_strategies():
-        view = {**analysis, "ctx": analysis.get("ctxs", {}).get(strat.key)}
+    for strat, window in active_entries():
+        view = {**analysis, "ctx": analysis.get("ctxs", {}).get(strat.key), "window": window}
         blocks.append(strat.diagnose(view, get_params(strat.key)))
     strat_lines = "\n\n".join(b for b in blocks if b) or "🧩 *No strategy active right now*"
 

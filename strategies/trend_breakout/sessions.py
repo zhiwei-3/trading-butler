@@ -30,12 +30,3 @@ def compute_asian_levels(times_utc, highs, lows, bar_minutes, min_fill=0.6):
     ah[not_done] = np.nan
     al[not_done] = np.nan
     return ah, al
-
-
-def session_of(hour, p):
-    """'LONDON' | 'NY' | None for a UTC fractional hour (bar OPEN time)."""
-    w = float(p["window_hours"])
-    for name, start in (("LONDON", float(p["london_start"])), ("NY", float(p["ny_start"]))):
-        if start <= hour < start + w:
-            return name
-    return None

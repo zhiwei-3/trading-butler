@@ -51,7 +51,7 @@ def current_box(ctx, p):
 
 def find_compression_breakout(ctx, entry, atr, min_rrr, p, fired):
     """
-    ctx: {"o","h","l","c": arrays, "sq": bool array, "t": times, "hour": float, "ema_bull": bool}.
+    ctx: {"o","h","l","c": arrays, "sq": bool array, "t": times, "ema_bull": bool}.
     The squeeze run must end at the bar BEFORE the signal bar; the signal bar must close outside its box.
     Does NOT mutate `fired` - the caller adds the key.
     Returns None or {"direction", "key", "level", "range", "squeeze_bars", "targets"}.
@@ -61,9 +61,6 @@ def find_compression_breakout(ctx, entry, atr, min_rrr, p, fired):
     sq, o, h, l, c = ctx["sq"], ctx["o"], ctx["h"], ctx["l"], ctx["c"]
     n = len(c)
     if n < 10 or len(sq) != n:
-        return None
-
-    if p["use_session_filter"] and not (float(p["session_start"]) <= ctx["hour"] < float(p["session_end"])):
         return None
 
     # --- compression run ending at the prior bar

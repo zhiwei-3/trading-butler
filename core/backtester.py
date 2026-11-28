@@ -9,6 +9,7 @@ from config import ALERT_STATE, TIMEFRAME_PRESETS, TF_MINUTES
 from core.mt5 import mt5, fetch_history, get_broker_utc_offset_seconds
 from analysis import add_indicators, compute, View, default_config
 from strategies import get_strategy, get_params, STRATEGIES, Params, BacktestData
+from utils.schedule import parse_schedule, parse_windows, window_at, window_label
 
 MIN_WARMUP_BARS = 210
 MAX_BARS_FORWARD = 200
@@ -138,8 +139,17 @@ def _extra_frame(prepared, name):
     return cache[name]
 
 
+def resolve_windows(strategy_key, override=None):
+    """Entry windows (UTC hours) a strategy may trade in: the explicit override, else its entries in the live
+    schedule, else unrestricted. Returns (windows, source); windows == [] means 24h. Raises ValueError."""
+    if override is not None:
+        return parse_windows(override), "override"
+    own = [(a, b) for k, a, b in parse_schedule(ALERT_STATE.get("strategy_schedule", "off")) if k == strategy_key]
+    return own, ("schedule" if own else "none")
+
+
 def run_backtest(symbol, days=30, timeframe_mode=None, spread_pips=2.0, progress_callback=None,
-                 strategy_name=None, param_overrides=None, _prepared=None):
+                 strategy_name=None, param_overrides=None, window=None, _prepared=None):
     strat = get_strategy(strategy_name or ALERT_STATE.get("active_strategy"))
     if strat is None:
         return {"error": "No strategy selected or installed — add a package to `strategies/` and pick it with `/strategy`."}
@@ -156,6 +166,11 @@ def run_backtest(symbol, days=30, timeframe_mode=None, spread_pips=2.0, progress
     df_macro = prepared["df_macro"]
     needs = strat.needs
     p = Params({**get_params(strat.key), **(param_overrides or {})})     # one-off overrides never touch live settings
+
+    try:
+        windows, window_src = resolve_windows(strat.key, window)
+    except ValueError as e:
+        return {"error": f"Invalid entry window: {e}"}
 
     state = {
         "fractal_window": ALERT_STATE["fractal_window"],
@@ -198,11 +213,16 @@ def run_backtest(symbol, days=30, timeframe_mode=None, spread_pips=2.0, progress
     trend_cursor = max(0, int(np.searchsorted(trend_close_arr, time_arr[test_start_idx] + entry_td, side='right')) - 1)
     macro_cursor = max(0, int(np.searchsorted(macro_close_arr, time_arr[test_start_idx] + entry_td, side='right')) - 1)
 
+    broker_offset_s = int(get_broker_utc_offset_seconds())
+    close_utc = (pd.DatetimeIndex(df_entry["time"]) + pd.Timedelta(minutes=entry_minutes)
+                 - pd.Timedelta(seconds=broker_offset_s))
+    hour_arr = np.asarray(close_utc.hour + close_utc.minute / 60.0, dtype=float)    # window clock = bar CLOSE
+
     # ---- strategy connector: precompute whatever the strategy needs, once per run
     bt = BacktestData(
         symbol=symbol, entry=df_entry, trend=df_trend, macro=df_macro,
         extra={name: _extra_frame(prepared, name) for name, _bars in needs.extra},
-        entry_minutes=entry_minutes, broker_offset_s=int(get_broker_utc_offset_seconds()),
+        entry_minutes=entry_minutes, broker_offset_s=broker_offset_s,
         memo=prepared["memo"],
     )
     try:
@@ -216,6 +236,7 @@ def run_backtest(symbol, days=30, timeframe_mode=None, spread_pips=2.0, progress
     equity = [0.0]
     blocked_until = time_arr[0] if len(time_arr) else np.datetime64('1970-01-01T00:00:00')
 
+    was_active = False
     total_iters = max(1, len(df_entry) - test_start_idx)
     last_reported_pct = -1
 
@@ -232,6 +253,17 @@ def run_backtest(symbol, days=30, timeframe_mode=None, spread_pips=2.0, progress
         ts = time_arr[i]
         if ts < blocked_until:
             continue
+
+        wid = "all"
+        if windows:
+            win = window_at(windows, hour_arr[i])
+            if win is None:
+                if was_active:
+                    state.update(strat.init_state(p))      # live parity: a sleeping strategy forgets its dedup memory
+                    was_active = False
+                continue
+            wid = window_label(win)
+            was_active = True
 
         rsi_val, close_price, atr_val = rsi_arr[i], close_arr[i], atr_arr[i]
         if np.isnan(rsi_val) or np.isnan(atr_val) or atr_val <= 0:
@@ -276,6 +308,7 @@ def run_backtest(symbol, days=30, timeframe_mode=None, spread_pips=2.0, progress
             "symbol": symbol, "close_price": price_r, "rsi_val": rsi_r, "atr_val": atr_r,
             "entry_bullish": entry_bullish, "trend_bullish": trend_bullish, "macro_bullish": macro_bullish,
             "df_entry": view.entry, **values, "ctx": ctx_bar,
+            "window": wid,
         }
         c = {
             "a": a,                                   # same shape as the live analysis dict
@@ -283,6 +316,7 @@ def run_backtest(symbol, days=30, timeframe_mode=None, spread_pips=2.0, progress
             "entry_bullish": entry_bullish, "trend_bullish": trend_bullish, "macro_bullish": macro_bullish,
             "full": values, "ctx": ctx_bar, "state": state, "p": p,
             "structure": values.get("structure"), "near_zone": values.get("near_zone"),
+            "window": wid,
         }
         trade = strat.decide(c)
         if trade is None:
@@ -361,10 +395,11 @@ def run_backtest(symbol, days=30, timeframe_mode=None, spread_pips=2.0, progress
         "total_trades": total, "wins": wins, "losses": losses, "open": still_open,
         "win_rate": win_rate, "avg_r": avg_r, "net_r": net_r, "max_drawdown_r": round(max_dd, 2),
         "equity_curve": equity, "trades": trades, "factor_summary": factor_summary,
+        "windows": windows, "window_src": window_src,
     }
 
 
-def run_backtest_sweep(symbol, days=30, timeframe_mode=None, plan=None, spread_pips=2.0, progress_callback=None):
+def run_backtest_sweep(symbol, days=30, timeframe_mode=None, plan=None, spread_pips=2.0, window=None, progress_callback=None):
     """plan: [(strategy_key, {param_key: [values]})] from strategies.plan_sweep()."""
     if not STRATEGIES:
         return {"error": "No strategies installed — add a package to `strategies/` first."}

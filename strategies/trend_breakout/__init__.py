@@ -5,7 +5,6 @@ from .._lib import sizing_spec
 from ..base import Strategy, Needs
 from . import connectors, rules
 from .params import PARAMS
-from .sessions import session_of
 
 
 class TrendBreakout(Strategy):
@@ -20,22 +19,20 @@ class TrendBreakout(Strategy):
         return p["max_sl_atr"] > p["min_sl_atr"]
 
     def summary(self, p):
-        return (f"ADX>{p['adx_min']:g} · London {p['london_start']:g}h / NY {p['ny_start']:g}h "
-                f"(+{p['window_hours']:g}h) · RR {p['tp1_rr']:g}/{p['tp2_rr']:g} · "
+        return (f"ADX>{p['adx_min']:g} · RR {p['tp1_rr']:g}/{p['tp2_rr']:g} · "
                 f"{'dual' if p['dual'] else 'single'}")
 
     def diagnose(self, a, p):
         tb = a.get("ctx")
         if not tb:
             return "🌅 **Trend Breakout:** context unavailable (not enough entry/H1 history)"
-        session = session_of(tb["hour"], p) or "outside windows"
         if np.isfinite(tb["ah"]) and np.isfinite(tb["al"]):
             rng = f"`${tb['al']:.2f} – ${tb['ah']:.2f}`"
         else:
             rng = "`n/a (Asian session incomplete)`"
         return (f"🌅 **Trend Breakout:** H1 regime `{tb['trend'] or 'CHOP'}` "
                 f"(ADX `{tb['adx']:.1f}` / min `{p['adx_min']}`)\n"
-                f"• **Session:** `{session}` | **Asian range:** {rng}")
+                f"• **Window (UTC):** `{a.get('window') or 'all'}` | **Asian range:** {rng}")
 
     # ---- backtest connectors
     def init_state(self, p):
@@ -56,6 +53,7 @@ class TrendBreakout(Strategy):
         tb = a.get("ctx")
         if not tb:
             return []
+        tb = {**tb, "window": a.get("window") or "all"}
 
         # Dedup keys are per-day; drop yesterday's.
         fired = {k for k in mem.get("fired", set()) if k.startswith(tb["day_key"])}
@@ -80,7 +78,8 @@ class TrendBreakout(Strategy):
             f"🛡️ **SL:** `${t['sl_price']}` ({t['sl_source']}, {t['sl_dist']} pts)\n"
             f"🎯 **TP1:** `${t['tp1_price']}` | 🎯 **TP2:** `${t['tp2_price']}` (RRR: `1:{t['rrr']}`)\n\n"
             f"🧭 **H1 Regime:** {'Uptrend' if is_buy else 'Downtrend'} (ADX `{tb['adx']:.1f}`)\n"
-            f"🌏 **Asian Range:** `${setup['al']} – ${setup['ah']}` | **Setup:** {mode_txt} | **Session:** {setup['session']}"
+            f"🌏 **Asian Range:** `${setup['al']} – ${setup['ah']}` | **Setup:** {mode_txt} | "
+            f"**Window:** `{setup['window']}` UTC"
         )
 
         swept = "Asian low" if is_buy else "Asian high"
@@ -88,7 +87,7 @@ class TrendBreakout(Strategy):
         reasons = [
             f"H1 {'uptrend' if is_buy else 'downtrend'}: EMA50 {'>' if is_buy else '<'} EMA200 "
             f"({tb['ema_f']:.2f} / {tb['ema_s']:.2f}), ADX {tb['adx']:.1f} > {p['adx_min']}",
-            f"{setup['session']} open window, Asian range {setup['al']} - {setup['ah']}",
+            f"Scheduled window {setup['window']} UTC, Asian range {setup['al']} - {setup['ah']}",
         ]
         if setup["mode"] == "SWEEP_BOS":
             reasons.append(f"{swept} was swept (wick to {setup['sweep_extreme']}) and price closed back inside")
@@ -104,7 +103,8 @@ class TrendBreakout(Strategy):
     # ---- backtest
     def decide(self, c):
         p, state = c["p"], c["state"]
-        found = rules.find_trend_breakout(c["ctx"], c["close_price"], c["atr_val"], p["min_rrr"], p, state["fired"])
+        tb = {**c["ctx"], "window": c.get("window") or "all"}
+        found = rules.find_trend_breakout(tb, c["close_price"], c["atr_val"], p["min_rrr"], p, state["fired"])
         if not found:
             return None
         state["fired"].add(found["setup"]["key"])

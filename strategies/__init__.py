@@ -118,21 +118,27 @@ def get_strategy(name):
     return strat
 
 
-def active_strategies(now=None):
-    """Strategies allowed to trade right now, in schedule order (= priority).
-    Empty schedule -> just the single `active_strategy` (legacy behaviour)."""
+def active_entries(now=None):
+    """[(strategy, window_id)] allowed to trade right now, in schedule order (= priority).
+    Empty schedule -> the single `active_strategy`, unrestricted (window id 'all')."""
     entries = parse_schedule(ALERT_STATE.get("strategy_schedule", "off"))
     if not entries:
         strat = get_strategy(ALERT_STATE.get("active_strategy"))
-        return [strat] if strat else []
+        return [(strat, "all")] if strat else []
     now = now or datetime.now(timezone.utc)
     hour = now.hour + now.minute / 60.0
     out = []
     for key, start, end in entries:
         strat = get_strategy(key)
-        if strat is not None and in_window(hour, start, end) and strat not in out:
-            out.append(strat)
+        if strat is None or not in_window(hour, start, end):
+            continue
+        if all(s is not strat for s, _ in out):
+            out.append((strat, window_label((start, end))))
     return out
+
+
+def active_strategies(now=None):
+    return [s for s, _ in active_entries(now)]
 
 
 def get_params(key):

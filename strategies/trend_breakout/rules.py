@@ -2,7 +2,7 @@
 
 import numpy as np
 
-from .sessions import ASIAN_END_H, session_of
+from .sessions import ASIAN_END_H
 
 SCORE = 70
 
@@ -63,7 +63,8 @@ def _targets(direction, entry, structural_sl, atr, min_rrr, source, p):
 
 def find_trend_breakout(tb, entry, atr_val, min_rrr, p, fired):
     """
-    tb: context {trend, ah, al, hour, day_key, bar_minutes, h, l, c, ...} (see connectors).
+    tb: context {trend, ah, al, hour, day_key, window, bar_minutes, h, l, c, ...} (see connectors).
+    The entry window is the scheduler's job; `window` only scopes the dedup key.
     fired: set of dedup keys already used. Does NOT mutate it - the caller adds the key.
     Returns None or {"direction", "setup", "targets"}.
     """
@@ -72,12 +73,10 @@ def find_trend_breakout(tb, entry, atr_val, min_rrr, p, fired):
     ah, al = tb["ah"], tb["al"]
     if ah is None or al is None or not (np.isfinite(ah) and np.isfinite(al)) or ah <= al:
         return None
-    session = session_of(tb["hour"], p)
-    if session is None:
-        return None
 
+    window = str(tb.get("window") or "all")
     direction = "BUY" if tb["trend"] == "UP" else "SELL"
-    key = f"{tb['day_key']}|{session}|{direction}"
+    key = f"{tb['day_key']}|{window}|{direction}"
     if key in fired:
         return None
 
@@ -102,7 +101,7 @@ def find_trend_breakout(tb, entry, atr_val, min_rrr, p, fired):
         return None
 
     setup = {
-        "mode": core["mode"], "session": session, "key": key,
+        "mode": core["mode"], "window": window, "key": key,
         "level": round(core["level"], 2),
         "sweep_extreme": round(core["sweep_extreme"], 2) if core["sweep_extreme"] is not None else None,
         "ah": round(float(ah), 2), "al": round(float(al), 2),

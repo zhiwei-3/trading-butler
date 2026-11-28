@@ -15,13 +15,11 @@ class VolCompressionBreakout(Strategy):
         return bool(p["dual"])
 
     def valid_params(self, p):
-        return (p["tp2_rr"] > p["tp1_rr"] and p["max_sl_atr"] > p["min_sl_atr"]
-                and p["session_end"] > p["session_start"])
+        return p["tp2_rr"] > p["tp1_rr"] and p["max_sl_atr"] > p["min_sl_atr"]
 
     def summary(self, p):
-        sess = f"{p['session_start']:g}-{p['session_end']:g}h UTC" if p["use_session_filter"] else "24h"
         return (f"Squeeze ≥{p['min_bars']} bars · KC {p['kc_mult']:g}x · RR {p['tp1_rr']:g}/{p['tp2_rr']:g} · "
-                f"{sess} · {'dual' if p['dual'] else 'single'}")
+                f"{'dual' if p['dual'] else 'single'}")
 
     def diagnose(self, a, p):
         ctx = a.get("ctx")
@@ -30,11 +28,9 @@ class VolCompressionBreakout(Strategy):
         run = rules.squeeze_run_len(ctx["sq"])
         state = (f"🟡 coiling — `{run}` bars (need ≥ `{p['min_bars']}`)" if run
                  else "⚪ no squeeze on the last closed bar")
-        sess = "inside" if (not p["use_session_filter"]
-                            or p["session_start"] <= ctx["hour"] < p["session_end"]) else "outside"
         return (f"📦 **Vol Compression:** BB inside KC ({p['kc_mult']:g}x ATR)\n"
                 f"• **Squeeze:** {state}\n"
-                f"• **Session window:** `{sess}` (UTC `{ctx['hour']:.2f}`)")
+                f"• **Window (UTC):** `{a.get('window') or 'all'}`")
 
     # ---- heads-up: a qualifying squeeze is forming (debounced per box, independent of the signal dedup)
     def watch(self, a, p, mem):

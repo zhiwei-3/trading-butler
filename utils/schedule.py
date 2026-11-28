@@ -43,3 +43,27 @@ def in_window(hour, start, end):
 def schedule_text(text):
     """Setting parser: validates and returns the normalised string ('off' when empty)."""
     return " ".join(f"{k}:{a:g}-{b:g}" for k, a, b in parse_schedule(text)) or "off"
+
+
+def parse_windows(text):
+    """'7-10,13-16' -> [(7.0, 10.0), (13.0, 16.0)]. 'all'/'off'/'none'/'' -> [] (unrestricted). Raises ValueError."""
+    s = str(text or "").strip().lower()
+    if s in ("", "all", "off", "none"):
+        return []
+    parts = [x for x in s.replace(" ", "").split(",") if x]
+    try:
+        return [(a, b) for _, a, b in parse_schedule(" ".join(f"w:{x}" for x in parts))]
+    except ValueError:
+        raise ValueError("use start-end UTC hours, e.g. 7-10 or 7-10,13-16 (or 'all')") from None
+
+
+def window_at(windows, hour):
+    """The first (start, end) window containing the UTC fractional `hour`, else None."""
+    for start, end in windows:
+        if in_window(hour, start, end):
+            return (start, end)
+    return None
+
+
+def window_label(w):
+    return f"{w[0]:g}-{w[1]:g}"

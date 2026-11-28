@@ -5,7 +5,7 @@ import pandas as pd
 
 from utils.mtf import ClosedBarCursor
 from .regime import add_regime_columns, regime_trend, regime_codes, MIN_H1_BARS
-from .sessions import compute_asian_levels, session_of
+from .sessions import compute_asian_levels
 
 TB_TAIL = 60               # closed bars handed to the entry logic
 H1_MINUTES = 60
@@ -91,7 +91,7 @@ def prepare(bt, p):
 
 
 def bar_context(prep, i, p, state):
-    """Skip bars outside a trending regime or outside the London/NY windows before anything else runs."""
+    """Skip bars outside a trending regime. The entry window is applied by the scheduler (core.backtester)."""
     ridx = prep["cursor"].at(prep["t"][i] + prep["entry_td"])          # last H1 bar CLOSED by this bar's end
     if ridx < 0:
         return None
@@ -99,8 +99,6 @@ def bar_context(prep, i, p, state):
     if code == 0:
         return None
     hour = prep["hour"][i]
-    if session_of(hour, p) is None:
-        return None
 
     lo = max(0, i - TB_TAIL + 1)
     return {

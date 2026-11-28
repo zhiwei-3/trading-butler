@@ -11,13 +11,14 @@ from config import ALERT_STATE, TIMEFRAME_PRESETS, save_settings, apply_timefram
 from bot.registry import command, callback
 from bot.messaging import fit_lines
 from strategies import STRATEGIES, STRATEGY_PRESETS, get_params, plan_sweep, reset_runtime, gates_summary
+from utils.schedule import parse_windows
 from core.db import (
     get_sweep_run, get_latest_sweep_run, get_sweep_results,
     count_sweep_runs, get_sweep_history, get_sweep_history_ranked,
     log_sweep_run,
 )
 from core.mt5 import get_gold_symbol
-from core.backtester import run_backtest_sweep, MIN_SWEEP_SAMPLE
+from core.backtester import run_backtest_sweep, resolve_windows, MIN_SWEEP_SAMPLE
 from ._common import admin_only
 
 # Shared by /optimize view and /optimize history. "column" feeds the DB query
@@ -36,7 +37,7 @@ SORT_FIELDS = {
 RANK_FLAGS = ("calmar", "avgr")
 
 _USAGE = (
-    "**Usage:** `/optimize [days] [scalp|intraday|swing] [axes...] [strategy=<key>] [strategies] [calmar|avgr]`\n"
+    "**Usage:** `/optimize [days] [scalp|intraday|swing] [axes...] [strategy=<key>] [strategies] [window=7-10] [calmar|avgr]`\n"
     "• Axes are the active strategy's own sweepable params (🔁 in `/set strategies`), up to 3.\n"
     "• `strategies` sweeps every installed strategy at once.\n\n"
     "**Other subcommands:**\n"
@@ -358,7 +359,7 @@ async def _optimize_run(update: Update, args, chat_id):
         return
 
     days, mode, rank_mode = 30, None, "net_r"
-    sweep_all, only_key, axes = False, None, []
+    sweep_all, only_key, axes, window_arg = False, None, [], None
     remaining = list(args)
     if remaining and remaining[0].isdigit():
         days = int(remaining.pop(0))
@@ -372,6 +373,8 @@ async def _optimize_run(update: Update, args, chat_id):
             mode = a
         elif a.startswith("strategy="):
             only_key = a.split("=", 1)[1]
+        elif a.startswith("window="):
+            window_arg = a.split("=", 1)[1]
         else:
             axes.append(a)
     days = max(1, min(days, 180))
@@ -382,6 +385,13 @@ async def _optimize_run(update: Update, args, chat_id):
             "⚠️ **No active strategy.** Pick one with `/strategy`, pass `strategy=<key>`, "
             "or add the `strategies` flag.\n\n" + _USAGE, parse_mode="Markdown")
         return
+
+    if window_arg is not None:
+        try:
+            parse_windows(window_arg)
+        except ValueError as e:
+            await update.message.reply_text(f"⚠️ Invalid window `{window_arg}` ({e}).\n\n{_USAGE}", parse_mode="Markdown")
+            return
 
     plan, used_default, err = plan_sweep(keys, axes)
     if err:
@@ -424,7 +434,8 @@ async def _optimize_run(update: Update, args, chat_id):
     start_time = time.perf_counter()
     try:
         result = await asyncio.to_thread(
-            run_backtest_sweep, symbol, days, mode, plan=plan, progress_callback=progress_callback
+            run_backtest_sweep, symbol, days, mode, plan=plan, progress_callback=progress_callback,
+            window=window_arg
         )
     except Exception as e:
         logging.exception("Optimization sweep crashed")
@@ -493,6 +504,12 @@ async def _optimize_run(update: Update, args, chat_id):
     lines.append(f"📌 **Base settings:** {base_txt} *(swept params override these)*")
     gates_txt = gates_summary(get_params(keys[0])) if len(keys) == 1 else "per strategy"
     lines.append(f"⚙️ **Hard Gates:** {gates_txt}")
+    if len(keys) == 1:
+        ws, src = resolve_windows(keys[0], window_arg)
+        win_txt = (f"`{', '.join(f'{a:g}-{b:g}' for a, b in ws)}` ({src})" if ws else "`24h (unrestricted)`")
+    else:
+        win_txt = f"`{window_arg}` (override)" if window_arg else "per strategy (schedule)"
+    lines.append(f"🕒 **Entry window (UTC):** {win_txt}")
     lines.append(f"📏 *Combos with < {min_sample} closed trades are shown but ranked last (unreliable sample size).*")
     lines.append(reliability_note + "\n")
 

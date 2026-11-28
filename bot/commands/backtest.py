@@ -6,55 +6,72 @@ from telegram.ext import ContextTypes
 from config import ALERT_STATE, TIMEFRAME_PRESETS
 from bot.registry import command, callback
 from strategies import STRATEGIES, STRATEGY_PRESETS, find_param, get_params, Params, gates_summary
+from utils.schedule import parse_windows 
 from core.mt5 import get_gold_symbol
 from core.backtester import run_backtest
 from charts import generate_equity_chart
 from ._common import admin_only
 
 _STRAT_KEYS = ("strategy", "strat")
+_WINDOW_KEYS = ("window", "win")
 
 
 def _parse_backtest_overrides(tokens):
     """
     key=value tokens for a ONE-OFF /backtest run (never written to settings). `strategy=<key>` picks the
-    strategy; every other key is one of THAT strategy's params (key, alias or 'strategy.key').
-    Returns (strategy_key, param_overrides, display, error).
+    strategy, `window=7-10,13-16|all` overrides its entry windows (UTC hours); every other key is one of THAT
+    strategy's params (key, alias or 'strategy.key').
+    Returns (strategy_key, param_overrides, display, window, error).
     """
     pairs = []
     for tok in tokens:
         if "=" not in tok:
-            return None, None, None, f"`{tok}` isn't a `key=value` override."
+            return None, None, None, None, f"`{tok}` isn't a `key=value` override."
         k, v = tok.split("=", 1)
         pairs.append((k.strip().lower(), v.strip()))
 
-    strat_key = ALERT_STATE.get("active_strategy")
+    strat_key, window = ALERT_STATE.get("active_strategy"), None
     for k, v in pairs:
         if k in _STRAT_KEYS:
             if v.lower() not in STRATEGY_PRESETS:
-                return None, None, None, f"Unknown strategy `{v}`. Valid: `{'`, `'.join(STRATEGY_PRESETS) or 'none installed'}`."
+                return None, None, None, None, (
+                    f"Unknown strategy `{v}`. Valid: `{'`, `'.join(STRATEGY_PRESETS) or 'none installed'}`.")
             strat_key = v.lower()
+        elif k in _WINDOW_KEYS:
+            try:
+                parse_windows(v)
+            except ValueError as e:
+                return None, None, None, None, f"Invalid window `{v}` ({e})."
+            window = v.lower()
 
     overrides, display = {}, {}
     for k, v in pairs:
-        if k in _STRAT_KEYS:
+        if k in _STRAT_KEYS or k in _WINDOW_KEYS:
             display[k] = v
             continue
         prm = find_param(strat_key, k)
         if prm is None:
             valid = [p.key for p in STRATEGIES[strat_key].params] if strat_key in STRATEGIES else []
-            return None, None, None, (f"`{k}` isn't a parameter of `{strat_key}`. "
-                                      f"Valid: `strategy`, `{'`, `'.join(valid)}`.")
+            return None, None, None, None, (f"`{k}` isn't a parameter of `{strat_key}`. "
+                                            f"Valid: `strategy`, `window`, `{'`, `'.join(valid)}`.")
         try:
             overrides[prm.key] = prm.parse(v)
         except ValueError as e:
-            return None, None, None, f"Invalid value `{v}` for `{k}` ({e})."
+            return None, None, None, None, f"Invalid value `{v}` for `{k}` ({e})."
         display[k] = v
 
     if strat_key in STRATEGIES and overrides:
         merged = Params({**get_params(strat_key), **overrides})
         if not STRATEGIES[strat_key].valid_params(merged):
-            return None, None, None, "Those overrides are inconsistent with each other (e.g. buy RSI must be below sell RSI)."
-    return strat_key, overrides, display, None
+            return None, None, None, None, "Those overrides are inconsistent with each other (e.g. buy RSI must be below sell RSI)."
+    return strat_key, overrides, display, window, None
+
+
+def _window_text(result):
+    ws = result.get("windows") or []
+    if not ws:
+        return "`24h (unrestricted)`"
+    return f"`{', '.join(f'{a:g}-{b:g}' for a, b in ws)}` ({result.get('window_src')})"
 
 
 @command("backtest", "Replay Strategy Over History", icon="🧪", group="Testing & Utility", usage="/backtest <days> [mode] [overrides]", order=1)
@@ -62,7 +79,7 @@ async def backtest_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     args = context.args
     days = 30
     mode = None
-    strat_key, overrides, display = None, {}, {}
+    strat_key, overrides, display, window = None, {}, {}, None
 
     if args:
         remaining = list(args)
@@ -83,13 +100,14 @@ async def backtest_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     "⚠️ **Usage:** `/backtest <days> [mode] [overrides...]`\n\n"
                     "**Overrides (one-off, never touch live settings):**\n"
                     "• `strategy=<key>` — run a different strategy\n"
+                    "• `window=7-10,13-16` — entry windows in UTC hours (default: this strategy's schedule windows; `all` = 24h)\n"
                     "• `<param>=<value>` — any parameter of that strategy (see `/set strategies`)\n\n"
                     "**Example:** `/backtest 30 scalp rrr=2.0 sl=1.5`",
                     parse_mode="Markdown"
                 )
                 return
 
-        strat_key, overrides, display, err = _parse_backtest_overrides(override_tokens)
+        strat_key, overrides, display, window, err = _parse_backtest_overrides(override_tokens)
         if err:
             await update.message.reply_text(f"❌ {err}", parse_mode="Markdown")
             return
@@ -122,7 +140,7 @@ async def backtest_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     try:
         result = await asyncio.to_thread(
             run_backtest, symbol, days, mode, progress_callback=progress_callback,
-            strategy_name=strat_key, param_overrides=overrides
+            strategy_name=strat_key, param_overrides=overrides, window=window
         )
     except Exception as e:
         logging.exception("Backtest crashed")
@@ -158,6 +176,7 @@ async def backtest_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     msg = (
         f"🧪 **BACKTEST RESULTS — {result['mode'].upper()}** ({result['days']}d)\n"
         f"⚙️ **Strategy:** `{result['strategy'].replace('_', ' ').upper()}`{override_note}\n"
+        f"🕒 **Entry window (UTC):** {_window_text(result)}\n"
         f"**--- Parameters Used ---**\n{param_lines}\n"
         f"• **Hard Gates:** {gates_summary(Params(result['params']))}\n\n"
         f"**--- Performance ---**\n"
