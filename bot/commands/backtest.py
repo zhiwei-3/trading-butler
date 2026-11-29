@@ -6,14 +6,25 @@ from telegram.ext import ContextTypes
 from config import ALERT_STATE, TIMEFRAME_PRESETS
 from bot.registry import command, callback
 from strategies import STRATEGIES, STRATEGY_PRESETS, find_param, get_params, Params, gates_summary
-from utils.schedule import parse_windows 
+from utils.schedule import parse_windows
 from core.mt5 import get_gold_symbol
-from core.backtester import run_backtest
+from core.backtester import run_backtest, run_backtest_schedule
 from charts import generate_equity_chart
 from ._common import admin_only
 
 _STRAT_KEYS = ("strategy", "strat")
 _WINDOW_KEYS = ("window", "win")
+
+_USAGE = (
+    "⚠️ **Usage:** `/backtest <days> [mode] [overrides...]` · `/backtest <days> [mode] schedule`\n\n"
+    "**`schedule`** replays EVERY scheduled strategy on one timeline (one trade slot, one SL cooldown, "
+    "schedule order = priority) and reports how they interfere.\n\n"
+    "**Overrides (one-off, never touch live settings):**\n"
+    "• `strategy=<key>` — run a different strategy\n"
+    "• `window=7-10,13-16` — entry windows in UTC hours (default: this strategy's schedule windows; `all` = 24h)\n"
+    "• `<param>=<value>` — any parameter of that strategy (see `/set strategies`)\n\n"
+    "**Example:** `/backtest 30 scalp rrr=2.0 sl=1.5`"
+)
 
 
 def _parse_backtest_overrides(tokens):
@@ -74,88 +85,24 @@ def _window_text(result):
     return f"`{', '.join(f'{a:g}-{b:g}' for a, b in ws)}` ({result.get('window_src')})"
 
 
-@command("backtest", "Replay Strategy Over History", icon="🧪", group="Testing & Utility", usage="/backtest <days> [mode] [overrides]", order=1)
-async def backtest_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    args = context.args
-    days = 30
-    mode = None
-    strat_key, overrides, display, window = None, {}, {}, None
+async def _send_with_chart(message, text, chart_buf, chart_caption):
+    if chart_buf and len(text) <= 1024:
+        await message.reply_photo(photo=chart_buf, caption=text, parse_mode="Markdown")
+    elif chart_buf:
+        await message.reply_text(text, parse_mode="Markdown")
+        await message.reply_photo(photo=chart_buf, caption=chart_caption, parse_mode="Markdown")
+    else:
+        await message.reply_text(text, parse_mode="Markdown")
 
-    if args:
-        remaining = list(args)
-        try:
-            days = int(remaining[0])
-            remaining.pop(0)
-        except ValueError:
-            pass
 
-        override_tokens = []
-        for tok in remaining:
-            if "=" in tok:
-                override_tokens.append(tok)
-            elif tok.lower() in TIMEFRAME_PRESETS:
-                mode = tok.lower()
-            else:
-                await update.message.reply_text(
-                    "⚠️ **Usage:** `/backtest <days> [mode] [overrides...]`\n\n"
-                    "**Overrides (one-off, never touch live settings):**\n"
-                    "• `strategy=<key>` — run a different strategy\n"
-                    "• `window=7-10,13-16` — entry windows in UTC hours (default: this strategy's schedule windows; `all` = 24h)\n"
-                    "• `<param>=<value>` — any parameter of that strategy (see `/set strategies`)\n\n"
-                    "**Example:** `/backtest 30 scalp rrr=2.0 sl=1.5`",
-                    parse_mode="Markdown"
-                )
-                return
+# ---------------------------------------------------------------- single strategy
 
-        strat_key, overrides, display, window, err = _parse_backtest_overrides(override_tokens)
-        if err:
-            await update.message.reply_text(f"❌ {err}", parse_mode="Markdown")
-            return
-
-    days = max(1, min(days, 180))
-
-    symbol = await asyncio.to_thread(get_gold_symbol)
-    if not symbol:
-        await update.message.reply_text("❌ MT5 Gold symbol not found.")
-        return
-
-    label = mode or ALERT_STATE['timeframe_mode']
-    override_tag = f" `[{', '.join(f'{k}={v}' for k, v in display.items())}]`" if display else ""
-    progress_msg = await update.message.reply_text(
-        f"⏳ Running backtest — `{days}d` on `{label}`{override_tag}... `0%`", parse_mode="Markdown"
-    )
-
-    loop = asyncio.get_running_loop()
-
-    def progress_callback(pct):
-        async def _edit():
-            try:
-                await progress_msg.edit_text(
-                    f"⏳ Running backtest — `{days}d` on `{label}`{override_tag}... `{pct}%`", parse_mode="Markdown"
-                )
-            except Exception:
-                pass
-        asyncio.run_coroutine_threadsafe(_edit(), loop)
-
-    try:
-        result = await asyncio.to_thread(
-            run_backtest, symbol, days, mode, progress_callback=progress_callback,
-            strategy_name=strat_key, param_overrides=overrides, window=window
-        )
-    except Exception as e:
-        logging.exception("Backtest crashed")
-        await update.message.reply_text(f"❌ **Backtest crashed:** `{e}`\n\nCheck the console log for the full traceback.", parse_mode="Markdown")
-        return
-
-    if "error" in result:
-        await update.message.reply_text(f"❌ **Backtest failed:** {result['error']}", parse_mode="Markdown")
-        return
-
+async def _reply_single(message, result, display):
     strat = STRATEGIES[result["strategy"]]
     summary = strat.summary(Params(result["params"]))
 
     if result["total_trades"] == 0:
-        await update.message.reply_text(
+        await message.reply_text(
             f"📭 **No signals fired** over the last `{result['days']}d` on `{result['mode']}` "
             f"for `{result['strategy']}` (`{summary}`).",
             parse_mode="Markdown"
@@ -188,17 +135,154 @@ async def backtest_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f"⚠️ *Simulated on historical bars with a synthetic spread and single fixed-size position — "
         f"the live bot's dual-entry sizing isn't modeled here. Real fills, slippage, and news gaps will vary.*"
     )
+    chart = generate_equity_chart(
+        result["equity_curve"], title=f"XAUUSD Backtest Equity — {result['mode'].upper()} ({result['days']}d)")
+    await _send_with_chart(
+        message, msg, chart,
+        f"📈 **XAUUSD Backtest Equity Curve** (`{result['mode'].upper()}` | `{result['days']}d`)")
 
-    chart_buf = generate_equity_chart(result["equity_curve"], title=f"XAUUSD Backtest Equity — {result['mode'].upper()} ({result['days']}d)")
-    if chart_buf:
-        if len(msg) <= 1024:
-            await update.message.reply_photo(photo=chart_buf, caption=msg, parse_mode="Markdown")
-        else:
-            await update.message.reply_text(msg, parse_mode="Markdown")
-            await update.message.reply_photo(
-                photo=chart_buf,
-                caption=f"📈 **XAUUSD Backtest Equity Curve** (`{result['mode'].upper()}` | `{result['days']}d`)",
-                parse_mode="Markdown"
-            )
+
+# ---------------------------------------------------------------- schedule replay
+
+def _interference_lines(result):
+    lines = []
+    for key, reasons in result.get("lost", {}).items():
+        parts = []
+        for why, n in sorted(reasons.items(), key=lambda kv: -kv[1]):
+            if why == "cooldown":
+                parts.append(f"`{n}`× during the SL cooldown")
+            else:
+                parts.append(f"`{n}`× while `{why.split(':', 1)[1]}` held the slot")
+        lines.append(f"• `{key}` lost " + " · ".join(parts))
+    for key, n in result.get("overridden", {}).items():
+        lines.append(f"• `{key}` signalled `{n}`× on the same bar as a higher-priority strategy")
+    return lines or ["• None — the strategies never competed for the slot."]
+
+
+async def _reply_schedule(message, result):
+    if result["total_trades"] == 0:
+        await message.reply_text(
+            f"📭 **No signals fired** over the last `{result['days']}d` on `{result['mode']}` "
+            f"for schedule `{result['schedule']}`.", parse_mode="Markdown")
+        return
+
+    per = result["per_strategy"]
+    rows = []
+    for key in result["keys"]:
+        r = per.get(key, {"trades": 0, "wins": 0, "losses": 0, "net_r": 0.0})
+        decided = r["wins"] + r["losses"]
+        wr = round(r["wins"] / decided * 100, 1) if decided else 0.0
+        rows.append(f"• `{key}`: `{r['trades']}` trades · `{wr}%` WR · `{r['net_r']:+.2f}R`")
+
+    msg = (
+        f"🧪 **SCHEDULE REPLAY — {result['mode'].upper()}** ({result['days']}d)\n"
+        f"🕒 **Schedule (UTC):** `{result['schedule']}`\n"
+        f"🧩 One trade slot + one SL cooldown shared by all strategies, as live.\n\n"
+        f"**--- Combined ---**\n"
+        f"• **Trades:** `{result['total_trades']}` | **Wins:** `{result['wins']}` | **Losses:** `{result['losses']}` | **Open:** `{result['open']}`\n"
+        f"• **Win Rate:** `{result['win_rate']}%` | **Avg R:** `{result['avg_r']}R` | **Net R:** `{result['net_r']}R`\n"
+        f"• **Max Drawdown:** `{result['max_drawdown_r']}R`\n\n"
+        f"**--- By strategy ---**\n" + "\n".join(rows) + "\n\n"
+        f"**--- Interference (signals that would have fired) ---**\n" + "\n".join(_interference_lines(result)) + "\n\n"
+        f"⚠️ *Not modeled: circuit breaker, news blockade, spread guard, dual-entry sizing. "
+        f"Each strategy runs on the shared timeframe preset with its saved parameters.*"
+    )
+    chart = generate_equity_chart(
+        result["equity_curve"], title=f"XAUUSD Schedule Replay — {result['mode'].upper()} ({result['days']}d)")
+    await _send_with_chart(
+        message, msg, chart,
+        f"📈 **Schedule replay equity** (`{result['mode'].upper()}` | `{result['days']}d`)")
+
+
+# ---------------------------------------------------------------- command
+
+@command("backtest", "Replay Strategy Over History", icon="🧪", group="Testing & Utility",
+         usage="/backtest <days> [mode] [schedule|overrides]", order=1)
+async def backtest_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    args = context.args
+    days = 30
+    mode = None
+    schedule_mode = False
+    strat_key, overrides, display, window = None, {}, {}, None
+
+    if args:
+        remaining = list(args)
+        try:
+            days = int(remaining[0])
+            remaining.pop(0)
+        except ValueError:
+            pass
+
+        override_tokens = []
+        for tok in remaining:
+            low = tok.lower()
+            if "=" in tok:
+                override_tokens.append(tok)
+            elif low == "schedule":
+                schedule_mode = True
+            elif low in TIMEFRAME_PRESETS:
+                mode = low
+            else:
+                await update.message.reply_text(_USAGE, parse_mode="Markdown")
+                return
+
+        if schedule_mode and override_tokens:
+            await update.message.reply_text(
+                "❌ `schedule` replays your live settings — one-off overrides aren't supported there. "
+                "Use a plain `/backtest` for those.", parse_mode="Markdown")
+            return
+        if not schedule_mode:
+            strat_key, overrides, display, window, err = _parse_backtest_overrides(override_tokens)
+            if err:
+                await update.message.reply_text(f"❌ {err}", parse_mode="Markdown")
+                return
+
+    days = max(1, min(days, 180))
+
+    symbol = await asyncio.to_thread(get_gold_symbol)
+    if not symbol:
+        await update.message.reply_text("❌ MT5 Gold symbol not found.")
+        return
+
+    label = mode or ALERT_STATE['timeframe_mode']
+    if schedule_mode:
+        override_tag = " `[schedule]`"
     else:
-        await update.message.reply_text(msg, parse_mode="Markdown")
+        override_tag = f" `[{', '.join(f'{k}={v}' for k, v in display.items())}]`" if display else ""
+    progress_msg = await update.message.reply_text(
+        f"⏳ Running backtest — `{days}d` on `{label}`{override_tag}... `0%`", parse_mode="Markdown"
+    )
+
+    loop = asyncio.get_running_loop()
+
+    def progress_callback(pct):
+        async def _edit():
+            try:
+                await progress_msg.edit_text(
+                    f"⏳ Running backtest — `{days}d` on `{label}`{override_tag}... `{pct}%`", parse_mode="Markdown"
+                )
+            except Exception:
+                pass
+        asyncio.run_coroutine_threadsafe(_edit(), loop)
+
+    try:
+        if schedule_mode:
+            result = await asyncio.to_thread(
+                run_backtest_schedule, symbol, days, mode, progress_callback=progress_callback)
+        else:
+            result = await asyncio.to_thread(
+                run_backtest, symbol, days, mode, progress_callback=progress_callback,
+                strategy_name=strat_key, param_overrides=overrides, window=window)
+    except Exception as e:
+        logging.exception("Backtest crashed")
+        await update.message.reply_text(f"❌ **Backtest crashed:** `{e}`\n\nCheck the console log for the full traceback.", parse_mode="Markdown")
+        return
+
+    if "error" in result:
+        await update.message.reply_text(f"❌ **Backtest failed:** {result['error']}", parse_mode="Markdown")
+        return
+
+    if schedule_mode:
+        await _reply_schedule(update.message, result)
+    else:
+        await _reply_single(update.message, result, display)

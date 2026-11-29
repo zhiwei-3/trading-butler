@@ -1,6 +1,9 @@
 import math
+import copy
 import logging
 import itertools
+from collections import defaultdict
+
 import numpy as np
 import pandas as pd
 from datetime import datetime, timezone, timedelta
@@ -9,7 +12,7 @@ from config import ALERT_STATE, TIMEFRAME_PRESETS, TF_MINUTES
 from core.mt5 import mt5, fetch_history, get_broker_utc_offset_seconds
 from analysis import add_indicators, compute, View, default_config
 from strategies import get_strategy, get_params, STRATEGIES, Params, BacktestData
-from utils.schedule import parse_schedule, parse_windows, window_at, window_label
+from utils.schedule import parse_schedule, parse_windows, in_window, window_label
 
 MIN_WARMUP_BARS = 210
 MAX_BARS_FORWARD = 200
@@ -148,39 +151,30 @@ def resolve_windows(strategy_key, override=None):
     return own, ("schedule" if own else "none")
 
 
-def run_backtest(symbol, days=30, timeframe_mode=None, spread_pips=2.0, progress_callback=None,
-                 strategy_name=None, param_overrides=None, window=None, _prepared=None):
-    strat = get_strategy(strategy_name or ALERT_STATE.get("active_strategy"))
-    if strat is None:
-        return {"error": "No strategy selected or installed — add a package to `strategies/` and pick it with `/strategy`."}
-
-    prepared = _prepared or _prepare_history(symbol, days, timeframe_mode)
-    if "error" in prepared:
-        return prepared
-
-    mode = prepared["mode"]
-    preset = prepared["preset"]
-    start = prepared["start"]
-    df_entry = prepared["df_entry"]
-    df_trend = prepared["df_trend"]
-    df_macro = prepared["df_macro"]
-    needs = strat.needs
-    p = Params({**get_params(strat.key), **(param_overrides or {})})     # one-off overrides never touch live settings
-
-    try:
-        windows, window_src = resolve_windows(strat.key, window)
-    except ValueError as e:
-        return {"error": f"Invalid entry window: {e}"}
-
+def _fresh_state(strat, p):
     state = {
         "fractal_window": ALERT_STATE["fractal_window"],
         "prev_ema_bearish": False,
         "prev_ema_bullish": False,
     }
     state.update(strat.init_state(p))
+    return state
 
-    gate_vol = bool(p.get("require_volume", False))
-    feature_names = tuple(set(needs.features) | ({"vol_filter_ok"} if gate_vol else set()))
+
+# ---------------------------------------------------------------- the replay engine
+
+def _replay(prepared, strategies, entries, symbol, days, spread_pips, progress_callback, track_lost):
+    """
+    One pass over the entry bars for one or more strategies that share ONE trade slot and ONE SL cooldown.
+      strategies: {key: (Strategy, Params)}
+      entries:    [(key, (start, end) | None)] in priority order - the shape of the live schedule
+                  (None = unrestricted). Window membership is decided on the bar's CLOSE time, in UTC.
+      track_lost: also evaluate strategies while the slot is busy (on throwaway state copies) and tally the
+                  signals they would have produced. Never changes the trade results.
+    """
+    mode, preset, start = prepared["mode"], prepared["preset"], prepared["start"]
+    df_entry, df_trend, df_macro = prepared["df_entry"], prepared["df_trend"], prepared["df_macro"]
+
     cfg = default_config()
     macro_store = {}                           # macro-scope features are recomputed only when a macro bar closes
     spread_price = spread_pips / 10.0
@@ -218,25 +212,37 @@ def run_backtest(symbol, days=30, timeframe_mode=None, spread_pips=2.0, progress
                  - pd.Timedelta(seconds=broker_offset_s))
     hour_arr = np.asarray(close_utc.hour + close_utc.minute / 60.0, dtype=float)    # window clock = bar CLOSE
 
-    # ---- strategy connector: precompute whatever the strategy needs, once per run
-    bt = BacktestData(
-        symbol=symbol, entry=df_entry, trend=df_trend, macro=df_macro,
-        extra={name: _extra_frame(prepared, name) for name, _bars in needs.extra},
-        entry_minutes=entry_minutes, broker_offset_s=broker_offset_s,
-        memo=prepared["memo"],
-    )
-    try:
-        prep = strat.prepare_backtest(bt, p)
-    except Exception as e:
-        logging.exception(f"Strategy '{strat.key}' prepare_backtest() failed")
-        return {"error": f"Strategy `{strat.key}` could not prepare its backtest data: {e}"}
+    # ---- one runner per strategy: its params, prepared data, own dedup state
+    runners = {}
+    for key, (strat, p) in strategies.items():
+        gate_vol = bool(p.get("require_volume", False))
+        bt = BacktestData(
+            symbol=symbol, entry=df_entry, trend=df_trend, macro=df_macro,
+            extra={name: _extra_frame(prepared, name) for name, _bars in strat.needs.extra},
+            entry_minutes=entry_minutes, broker_offset_s=broker_offset_s,
+            memo=prepared["memo"],
+        )
+        try:
+            prep = strat.prepare_backtest(bt, p)
+        except Exception as e:
+            logging.exception(f"Strategy '{key}' prepare_backtest() failed")
+            return {"error": f"Strategy `{key}` could not prepare its backtest data: {e}"}
+        runners[key] = {
+            "key": key, "strat": strat, "p": p, "prep": prep, "gate_vol": gate_vol,
+            "features": tuple(set(strat.needs.features) | ({"vol_filter_ok"} if gate_vol else set())),
+            "state": _fresh_state(strat, p), "awake": False,
+        }
 
-    trades = []
-    factor_stats = {}
-    equity = [0.0]
-    blocked_until = time_arr[0] if len(time_arr) else np.datetime64('1970-01-01T00:00:00')
+    cd_mins = int(ALERT_STATE.get("sl_cooldown_minutes", 30)) if ALERT_STATE.get("sl_cooldown_enabled", True) else 0
+    cooldown = np.timedelta64(cd_mins, "m")
 
-    was_active = False
+    trades, factor_stats, equity = [], {}, [0.0]
+    lost = defaultdict(lambda: defaultdict(int))       # key -> {"hold:<owner>" | "cooldown": count}
+    overridden = defaultdict(int)                      # key -> signals that lost the slot to a higher priority
+    probe = {}                                         # key -> throwaway state copy for the current blocked episode
+    blocked_until = hold_until = time_arr[0] if len(time_arr) else np.datetime64('1970-01-01T00:00:00')
+    hold_owner = None
+
     total_iters = max(1, len(df_entry) - test_start_idx)
     last_reported_pct = -1
 
@@ -251,19 +257,35 @@ def run_backtest(symbol, days=30, timeframe_mode=None, spread_pips=2.0, progress
                     pass
 
         ts = time_arr[i]
-        if ts < blocked_until:
+        hour = hour_arr[i]
+
+        # ---- who may trade on this bar (mirrors core.strategies.active_entries)
+        active, seen = [], set()
+        for key, win in entries:
+            if key in seen:
+                continue
+            if win is None:
+                active.append((runners[key], "all"))
+            elif in_window(hour, win[0], win[1]):
+                active.append((runners[key], window_label(win)))
+            else:
+                continue
+            seen.add(key)
+        for r in runners.values():
+            if r["key"] in seen:
+                r["awake"] = True
+            elif r["awake"]:                                       # live parity: a sleeping strategy forgets its memory
+                r["state"] = _fresh_state(r["strat"], r["p"])
+                r["awake"] = False
+                probe.pop(r["key"], None)
+        if not active:
             continue
 
-        wid = "all"
-        if windows:
-            win = window_at(windows, hour_arr[i])
-            if win is None:
-                if was_active:
-                    state.update(strat.init_state(p))      # live parity: a sleeping strategy forgets its dedup memory
-                    was_active = False
-                continue
-            wid = window_label(win)
-            was_active = True
+        blocked = ts < blocked_until
+        if blocked and not track_lost:
+            continue
+        if not blocked and probe:
+            probe.clear()
 
         rsi_val, close_price, atr_val = rsi_arr[i], close_arr[i], atr_arr[i]
         if np.isnan(rsi_val) or np.isnan(atr_val) or atr_val <= 0:
@@ -280,14 +302,24 @@ def run_backtest(symbol, days=30, timeframe_mode=None, spread_pips=2.0, progress
         entry_bullish = bool(ema20_arr[i] > ema50_arr[i])
         trend_bullish = bool(trend_ema20_arr[trend_cursor] > trend_ema50_arr[trend_cursor])
         macro_bullish = bool(macro_ema20_arr[macro_cursor] > macro_ema50_arr[macro_cursor])
+        prev_bear = bool(ema20_arr[i - 1] <= ema50_arr[i - 1]) if i > 0 else False
+        prev_bull = bool(ema20_arr[i - 1] >= ema50_arr[i - 1]) if i > 0 else False
 
-        if i > 0:
-            state["prev_ema_bearish"] = bool(ema20_arr[i-1] <= ema50_arr[i-1])
-            state["prev_ema_bullish"] = bool(ema20_arr[i-1] >= ema50_arr[i-1])
-
-        # ---- strategy connector: build this bar's ctx, or skip the bar cheaply (regime/session/RSI gates live here)
-        ctx_bar = strat.bar_context(prep, i, p, state)
-        if ctx_bar is None:
+        # ---- each active strategy builds its ctx (or skips the bar cheaply). While blocked it works on a
+        #      throwaway copy of its state, so measuring lost signals can never change the real run.
+        candidates = []
+        for r, wid in active:
+            if blocked:
+                st = probe.get(r["key"])
+                if st is None:
+                    st = probe[r["key"]] = copy.deepcopy(r["state"])
+            else:
+                st = r["state"]
+            st["prev_ema_bearish"], st["prev_ema_bullish"] = prev_bear, prev_bull
+            ctx_bar = r["strat"].bar_context(r["prep"], i, r["p"], st)
+            if ctx_bar is not None:
+                candidates.append((r, wid, ctx_bar, st))
+        if not candidates:
             continue
 
         price_r, rsi_r, atr_r = round(float(close_price), 2), round(float(rsi_val), 2), round(float(atr_val), 2)
@@ -300,35 +332,46 @@ def run_backtest(symbol, days=30, timeframe_mode=None, spread_pips=2.0, progress
             macro=lambda mc=mc: df_macro.iloc[max(0, mc - (HTF_WINDOW - 1)):mc + 1].reset_index(drop=True),
             macro_store=macro_store, macro_key=mc,
         )
-        if gate_vol and not view.get("vol_filter_ok"):
-            continue
-        values = compute(feature_names, view)
 
-        a = {
-            "symbol": symbol, "close_price": price_r, "rsi_val": rsi_r, "atr_val": atr_r,
-            "entry_bullish": entry_bullish, "trend_bullish": trend_bullish, "macro_bullish": macro_bullish,
-            "df_entry": view.entry, **values, "ctx": ctx_bar,
-            "window": wid,
-        }
-        c = {
-            "a": a,                                   # same shape as the live analysis dict
-            "close_price": price_r, "rsi_val": rsi_r, "atr_val": atr_r,
-            "entry_bullish": entry_bullish, "trend_bullish": trend_bullish, "macro_bullish": macro_bullish,
-            "full": values, "ctx": ctx_bar, "state": state, "p": p,
-            "structure": values.get("structure"), "near_zone": values.get("near_zone"),
-            "window": wid,
-        }
-        trade = strat.decide(c)
-        if trade is None:
+        winner = None
+        for r, wid, ctx_bar, st in candidates:
+            if r["gate_vol"] and not view.get("vol_filter_ok"):
+                continue
+            values = compute(r["features"], view)
+            a = {
+                "symbol": symbol, "close_price": price_r, "rsi_val": rsi_r, "atr_val": atr_r,
+                "entry_bullish": entry_bullish, "trend_bullish": trend_bullish, "macro_bullish": macro_bullish,
+                "df_entry": view.entry, **values, "ctx": ctx_bar,
+                "window": wid,
+            }
+            c = {
+                "a": a,                                   # same shape as the live analysis dict
+                "close_price": price_r, "rsi_val": rsi_r, "atr_val": atr_r,
+                "entry_bullish": entry_bullish, "trend_bullish": trend_bullish, "macro_bullish": macro_bullish,
+                "full": values, "ctx": ctx_bar, "state": st, "p": r["p"],
+                "structure": values.get("structure"), "near_zone": values.get("near_zone"),
+                "window": wid,
+            }
+            trade = r["strat"].decide(c)
+            if trade is None:
+                continue
+            if blocked:
+                lost[r["key"]][f"hold:{hold_owner}" if ts < hold_until else "cooldown"] += 1
+            elif winner is None:
+                winner = (r, wid, trade)
+            else:
+                overridden[r["key"]] += 1                 # live: alert-only, the slot is already claimed
+        if winner is None:
             continue
 
-        is_dual = strat.is_dual(trade["score"], p)
+        r, wid, trade = winner
+        is_dual = r["strat"].is_dual(trade["score"], r["p"])
         outcome, close_time = _simulate_trade(df_entry, i, trade, spread_price=spread_price, dual=is_dual)
-        blocked_until = close_time
-        if outcome == "HIT_SL" and ALERT_STATE.get("sl_cooldown_enabled", True):
-            cd_mins = int(ALERT_STATE.get("sl_cooldown_minutes", 30))
-            if cd_mins > 0:
-                blocked_until = close_time + np.timedelta64(cd_mins, "m")
+        hold_until = blocked_until = close_time
+        hold_owner = r["key"]
+        if outcome == "HIT_SL" and cd_mins > 0:
+            blocked_until = close_time + cooldown
+        probe.clear()
 
         tp1_r = trade["tp1_dist"] / trade["sl_dist"] if trade["sl_dist"] > 0 else 0.0
         tp2_r = trade["tp2_dist"] / trade["sl_dist"] if trade["sl_dist"] > 0 else 0.0
@@ -345,7 +388,8 @@ def run_backtest(symbol, days=30, timeframe_mode=None, spread_pips=2.0, progress
             r_multiple = round((tp1_r + tp2_r) / 2, 2)
 
         trades.append({
-            "time": ts, "direction": trade["direction"], "entry": trade["entry"],
+            "time": ts, "strategy": r["key"], "window": wid,
+            "direction": trade["direction"], "entry": trade["entry"],
             "sl": trade["sl_price"], "tp1": trade["tp1_price"], "tp2": trade["tp2_price"],
             "score": trade["score"], "outcome": outcome, "r_multiple": r_multiple,
             "closed_at": close_time,
@@ -390,13 +434,85 @@ def run_backtest(symbol, days=30, timeframe_mode=None, spread_pips=2.0, progress
     ]
     factor_summary.sort(key=lambda x: x[1], reverse=True)
 
+    per = {}
+    for t in trades:
+        row = per.setdefault(t["strategy"], {"trades": 0, "wins": 0, "losses": 0, "open": 0, "net_r": 0.0})
+        row["trades"] += 1
+        if t["outcome"] in ("HIT_TP1", "HIT_TP2"):
+            row["wins"] += 1
+        elif t["outcome"] == "HIT_SL":
+            row["losses"] += 1
+        else:
+            row["open"] += 1
+        row["net_r"] = round(row["net_r"] + t["r_multiple"], 2)
+
     return {
-        "symbol": symbol, "mode": mode, "days": days, "strategy": strat.key, "params": dict(p),
+        "symbol": symbol, "mode": mode, "days": days,
         "total_trades": total, "wins": wins, "losses": losses, "open": still_open,
         "win_rate": win_rate, "avg_r": avg_r, "net_r": net_r, "max_drawdown_r": round(max_dd, 2),
         "equity_curve": equity, "trades": trades, "factor_summary": factor_summary,
-        "windows": windows, "window_src": window_src,
+        "per_strategy": per,
+        "lost": {k: dict(v) for k, v in lost.items()},
+        "overridden": dict(overridden),
     }
+
+
+# ---------------------------------------------------------------- entry points
+
+def run_backtest(symbol, days=30, timeframe_mode=None, spread_pips=2.0, progress_callback=None,
+                 strategy_name=None, param_overrides=None, window=None, _prepared=None):
+    """ONE strategy over its own entry windows (override > live schedule > unrestricted)."""
+    strat = get_strategy(strategy_name or ALERT_STATE.get("active_strategy"))
+    if strat is None:
+        return {"error": "No strategy selected or installed — add a package to `strategies/` and pick it with `/strategy`."}
+
+    prepared = _prepared or _prepare_history(symbol, days, timeframe_mode)
+    if "error" in prepared:
+        return prepared
+
+    p = Params({**get_params(strat.key), **(param_overrides or {})})     # one-off overrides never touch live settings
+    try:
+        windows, window_src = resolve_windows(strat.key, window)
+    except ValueError as e:
+        return {"error": f"Invalid entry window: {e}"}
+
+    entries = [(strat.key, w) for w in windows] or [(strat.key, None)]
+    res = _replay(prepared, {strat.key: (strat, p)}, entries, symbol, days, spread_pips,
+                  progress_callback, track_lost=False)
+    if "error" in res:
+        return res
+    res.update(strategy=strat.key, params=dict(p), windows=windows, window_src=window_src)
+    return res
+
+
+def run_backtest_schedule(symbol, days=30, timeframe_mode=None, spread_pips=2.0, progress_callback=None,
+                          _prepared=None):
+    """EVERY scheduled strategy on one timeline: one trade slot, one SL cooldown, schedule order = priority."""
+    try:
+        sched = parse_schedule(ALERT_STATE.get("strategy_schedule", "off"))
+    except ValueError as e:
+        return {"error": f"Invalid schedule: {e}"}
+    if not sched:
+        return {"error": "No schedule set — try `/set schedule zscore_reversion:0-6.5 trend_breakout:7-21`. "
+                         "For a single strategy use a plain `/backtest`."}
+    unknown = sorted({k for k, _, _ in sched if k not in STRATEGIES})
+    if unknown:
+        return {"error": f"Scheduled strategy not installed: `{', '.join(unknown)}`."}
+
+    prepared = _prepared or _prepare_history(symbol, days, timeframe_mode)
+    if "error" in prepared:
+        return prepared
+
+    strategies = {}
+    for key, _a, _b in sched:
+        strategies.setdefault(key, (STRATEGIES[key], get_params(key)))
+    entries = [(key, (a, b)) for key, a, b in sched]
+
+    res = _replay(prepared, strategies, entries, symbol, days, spread_pips, progress_callback, track_lost=True)
+    if "error" in res:
+        return res
+    res.update(strategy="schedule", schedule=ALERT_STATE.get("strategy_schedule", "off"), keys=list(strategies))
+    return res
 
 
 def run_backtest_sweep(symbol, days=30, timeframe_mode=None, plan=None, spread_pips=2.0, window=None, progress_callback=None):
@@ -435,7 +551,7 @@ def run_backtest_sweep(symbol, days=30, timeframe_mode=None, plan=None, spread_p
                 pass
 
         res = run_backtest(symbol, days=days, timeframe_mode=timeframe_mode, spread_pips=spread_pips,
-                           strategy_name=skey, param_overrides=over, _prepared=prepared)
+                           strategy_name=skey, param_overrides=over, window=window, _prepared=prepared)
         row = {"strategy": skey, "params": {**get_params(skey), **over}}
         if "error" in res:
             row["error"] = res["error"]

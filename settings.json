@@ -2,14 +2,12 @@
     "scanner_enabled": true,
     "timeframe_mode": "scalp",
     "active_strategy": "rsi_reversion",
-    "strategy_schedule": "zscore_reversion:0-6.5 trend_breakout:7-21",
+    "strategy_schedule": "rsi_reversion:0-24",
     "setup_forming_enabled": true,
     "broker_utc_offset_hours": -8,
     "heartbeat_enabled": false,
     "heartbeat_interval_hours": 1.0,
     "max_allowed_spread_pips": 10.0,
-    "require_structure_break": true,
-    "require_volume_atr_filter": false,
     "atr_multiplier": 1.0,
     "volume_multiplier": 1.2,
     "strategy_params": {
@@ -23,7 +21,8 @@
             "watch_margin": 5.0,
             "dynamic_lots": false,
             "risk_pct": 0.5,
-            "max_lot": 1.0
+            "max_lot": 1.0,
+            "require_volume": false
         },
         "smc_confluence": {
             "min_score": 35,
@@ -37,7 +36,9 @@
             "watch_margin": 5.0,
             "dynamic_lots": false,
             "risk_pct": 0.5,
-            "max_lot": 1.0
+            "max_lot": 1.0,
+            "require_structure": true,
+            "require_volume": false
         },
         "trend_breakout": {
             "adx_min": 22.0,
@@ -57,7 +58,8 @@
             "dual": true,
             "dynamic_lots": true,
             "risk_pct": 0.5,
-            "max_lot": 1.0
+            "max_lot": 1.0,
+            "require_volume": false
         },
         "vol_compression": {
             "min_bars": 6,
@@ -83,7 +85,8 @@
             "dual": true,
             "dynamic_lots": false,
             "risk_pct": 0.5,
-            "max_lot": 1.0
+            "max_lot": 1.0,
+            "require_volume": false
         },
         "zscore_reversion": {
             "entry_z": 2.0,
@@ -103,13 +106,16 @@
             "dual": false,
             "dynamic_lots": false,
             "risk_pct": 0.5,
-            "max_lot": 1.0
+            "max_lot": 1.0,
+            "require_volume": false
         }
     },
     "_legacy": {
         "risk_percent": 0.5,
         "max_lot_size": 1.0,
-        "dynamic_lots_enabled": true
+        "dynamic_lots_enabled": true,
+        "require_structure_break": true,
+        "require_volume_atr_filter": false
     },
     "auto_trade_enabled": true,
     "trade_dry_run": false,
@@ -121,7 +127,7 @@
     "flatten_on_circuit_breaker": true,
     "trade_comment": "TradingButler",
     "circuit_breaker_enabled": true,
-    "max_daily_losses": 3,
+    "max_daily_losses": 5,
     "max_daily_drawdown_r": 3.0,
     "sl_cooldown_enabled": true,
     "sl_cooldown_minutes": 30,
