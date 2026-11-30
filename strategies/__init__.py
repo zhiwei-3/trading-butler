@@ -17,7 +17,7 @@ import logging
 import pkgutil
 from datetime import datetime, timezone
 
-from utils.schedule import parse_schedule, in_window
+from utils.schedule import parse_schedule, in_window, window_label
 from analysis import FEATURES
 from config import ALERT_STATE, TF_MINUTES
 from .base import Strategy, Param, Needs, Params, MarketData, BacktestData

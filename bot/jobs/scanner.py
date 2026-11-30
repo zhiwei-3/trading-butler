@@ -15,29 +15,44 @@ from core.evaluator import analyze_market, evaluate_signals
 from core.execution import execute_pending_intents
 
 
+_scan_failures = 0
+
+
+async def _scan_once(context, chat_id, symbol):
+    """Analysis → signal alerts + heads-up pings. Signal-scope guards suppress signals, never heads-ups.
+    Raises on failure; the wrapper below decides what to do about it."""
+    if not active_strategies():
+        return                      # outside every schedule window: nothing to analyse
+    analysis = await asyncio.to_thread(analyze_market, symbol)
+    if not analysis:
+        return
+    blocks = await run_guards("signal", GuardContext(symbol, analysis))
+    if blocks:
+        logging.info(f"⏸️ Signals suppressed — {_why(blocks)}")
+    signals_found, watch_found = await asyncio.to_thread(evaluate_signals, analysis, not blocks)
+    for item in signals_found:
+        msg_text, chart_buffer = item if isinstance(item, tuple) else (item, None)
+        await send_alert(context.bot, chat_id, msg_text, chart_buffer)
+    for watch_msg in watch_found:
+        await send_text(context.bot, chat_id, watch_msg)
+
+
 def _why(blocks):
     return "; ".join(f"{b.name}: {b.reason}" for b in blocks)
 
 
 async def _scan_and_alert(context, chat_id, symbol):
-    """Analysis → signal alerts + heads-up pings. Signal-scope guards suppress signals, never heads-ups."""
+    global _scan_failures
     try:
-        if not active_strategies():
-            return                      # outside every schedule window: nothing to analyse
-        analysis = await asyncio.to_thread(analyze_market, symbol)
-        if not analysis:
-            return
-        blocks = await run_guards("signal", GuardContext(symbol, analysis))
-        if blocks:
-            logging.info(f"⏸️ Signals suppressed — {_why(blocks)}")
-        signals_found, watch_found = await asyncio.to_thread(evaluate_signals, analysis, not blocks)
-        for item in signals_found:
-            msg_text, chart_buffer = item if isinstance(item, tuple) else (item, None)
-            await send_alert(context.bot, chat_id, msg_text, chart_buffer)
-        for watch_msg in watch_found:
-            await send_text(context.bot, chat_id, watch_msg)
+        await _scan_once(context, chat_id, symbol)
+        _scan_failures = 0
     except Exception:
+        _scan_failures += 1
         logging.exception("Scanner evaluation failed")
+        if _scan_failures == 3:     # once per streak, not every tick
+            await send_text(context.bot, chat_id,
+                            "🚨 **SCANNER IS FAILING** — 3 consecutive errors. No signals are being generated. "
+                            "Check `logs/errors.log`.")
 
 
 async def _run_executions(context, chat_id):

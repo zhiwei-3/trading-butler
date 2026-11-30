@@ -45,7 +45,8 @@ async def build_status_snapshot() -> str:
     schedule = ALERT_STATE.get("strategy_schedule", "off")
 
     blocks = active_blocks()
-    guards_line = "Clear" if not blocks else " · ".join(f"🔒 {n}: {md_safe(r)}" for n, r in blocks.items())
+    guards_line = "Clear" if not blocks else " · ".join(f"🔒 {md_safe(n)}: {md_safe(r)}" for n, r in blocks.items())
+    gates_txt = " · ".join(f"{s.key}: {gates_summary(get_params(s.key))}" for s in active) or "—"
 
     return (
         f"• **Uptime:** `{uptime}`\n"
@@ -56,8 +57,7 @@ async def build_status_snapshot() -> str:
         f"• **Schedule (UTC):** `{schedule}`\n"
         f"• **Sizing:** `{sizing_summary(active[0].key if active else None)}`\n"
         f"• **Timeframe Mode:** `{ALERT_STATE['timeframe_mode']}`\n"
-        f"• **Hard Gates:** {' · '.join(f'{s.key}: {gates_summary(get_params(s.key))}' for s in active) or '—'}\n"
-        f"• **Volume/ATR Filter:** {'ON' if ALERT_STATE['require_volume_atr_filter'] else 'OFF'}\n"
+        f"• **Hard Gates:** `{gates_txt}`\n"
         f"• **Guards:** {guards_line}\n"
         f"• **SL Cooldown:** {cooldown_str}\n"
         f"• **Heartbeat Pings:** {'🟢 ON' if ALERT_STATE['heartbeat_enabled'] else '🔴 OFF'} every `{ALERT_STATE['heartbeat_interval_hours']}h`\n"

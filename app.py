@@ -5,7 +5,7 @@ import logsetup  # noqa: F401  MUST stay the first import: configures file-only 
 import logging
 import platform
 from telegram import Update
-from telegram.error import NetworkError, TimedOut
+from telegram.error import BadRequest, NetworkError, TimedOut
 from telegram.ext import Application, ContextTypes
 from config import TELEGRAM_TOKEN, USER_ID, ALERT_STATE
 from core.db import init_db, current_version
@@ -36,8 +36,11 @@ def _log_startup_state():
 
 async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Logs uncaught exceptions raised by command handlers and jobs, with who/what triggered them."""
-    if isinstance(context.error, (NetworkError, TimedOut)):
-        logging.warning(f"⚠️ Network connection dropped (auto-retrying): {context.error}")
+    err = context.error
+    # BadRequest subclasses NetworkError in python-telegram-bot, but it is a real bug (bad markup, stale
+    # message), not a dropped connection: it must keep its traceback.
+    if isinstance(err, (NetworkError, TimedOut)) and not isinstance(err, BadRequest):
+        logging.warning(f"⚠️ Network connection dropped (auto-retrying): {err}")
         return
     ctx = {}
     if isinstance(update, Update):
@@ -48,7 +51,7 @@ async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE) -> N
     job = getattr(context, "job", None)
     if job is not None:
         ctx["job"] = job.name
-    logging.error(f"Unhandled exception ({kv(**ctx) or 'no update context'}):", exc_info=context.error)
+    logging.error(f"Unhandled exception ({kv(**ctx) or 'no update context'}):", exc_info=err)
 
 
 async def post_init_setup(application: Application) -> None:

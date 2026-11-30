@@ -11,6 +11,7 @@ from core.db import get_signal_stats
 from core.stats import deal_stats, signal_summary, realized_return_pct
 from bot.jobs.status import build_status_snapshot
 from bot.registry import command, callback, restart_job, stop_job, help_text
+from bot.messaging import reply_md
 from utils.fmt import money
 
 
@@ -122,7 +123,7 @@ async def disable_scanner(update: Update, context: ContextTypes.DEFAULT_TYPE):
 @command("status", "Full Bot Health Check", icon="🩺", group="Core & Dashboards", order=5)
 async def status_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     snapshot = await build_status_snapshot()
-    await update.message.reply_text(f"🩺 **BOT STATUS CHECK**\n\n{snapshot}", parse_mode="Markdown")
+    await reply_md(update.message, f"🩺 **BOT STATUS CHECK**\n\n{snapshot}")
 
 
 @command("heartbeat", "Adjust Periodic Status Pings", icon="💓", group="Testing & Utility",
@@ -137,7 +138,7 @@ async def heartbeat_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     sub = args[0].lower()
     if sub == "test":
         snapshot = await build_status_snapshot()
-        await update.message.reply_text(f"💓 **TEST HEARTBEAT**\n\n{snapshot}", parse_mode="Markdown")
+        await reply_md(update.message, f"💓 **TEST HEARTBEAT**\n\n{snapshot}")
     elif sub in ("on", "off"):
         ALERT_STATE["heartbeat_enabled"] = (sub == "on")
         save_settings()
