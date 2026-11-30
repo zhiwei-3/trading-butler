@@ -163,6 +163,21 @@ MIGRATIONS = (
 )
 
 
+# ----------------------------------------------------------------
+
+def _v4_sweep_window(conn):
+    """Entry window a sweep ran on ('7-10,13-16', 'all' or 'schedule'), so /optimize apply can warn on a mismatch."""
+    _add_column(conn, "sweep_runs", "window_text", "TEXT")
+
+
+MIGRATIONS = (
+    (1, "baseline schema", _v1_baseline),
+    (2, "status/created_at indexes", _v2_status_indexes),
+    (3, "signal strategy column", _v3_signal_strategy),
+    (4, "sweep window column", _v4_sweep_window),
+)
+
+
 # ---------------------------------------------------------------- runner
 
 def current_version(conn):

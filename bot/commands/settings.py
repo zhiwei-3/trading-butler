@@ -180,8 +180,10 @@ async def set_strategy_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     ALERT_STATE["active_strategy"] = choice
     reset_runtime()
     save_settings()
+    sched = ALERT_STATE.get("strategy_schedule", "off")
+    note = f"\n⚠️ A schedule is active (`{sched}`), so this only takes effect when it is `off`." if sched != "off" else ""
     await update.message.reply_text(
-        f"✅ Active strategy updated to `{choice.upper()}`\n📝 `{STRATEGY_PRESETS[choice]}`",
+        f"✅ Active strategy updated to `{choice.upper()}`\n📝 `{STRATEGY_PRESETS[choice]}`{note}",
         parse_mode="Markdown"
     )
 

@@ -13,6 +13,7 @@ from telegram.error import BadRequest
 from telegram.ext import ContextTypes
 
 from config import ALERT_STATE
+from strategies import STRATEGIES
 from bot.registry import command, callback
 from bot.messaging import reply_md, reply_photo_md, edit_md, strip_md
 from core.db import get_dry_run_journal_signals, get_live_signal_links
@@ -44,13 +45,14 @@ for _name, _label in (("DEAL_REASON_SL", "SL"), ("DEAL_REASON_TP", "TP"), ("DEAL
 #   origin : a any | b bot (live+dry) | m manual | l live (bot+manual) | d dry-run | x bot live
 #   sort   : r newest | o oldest | b best | w worst
 
-_FIELDS = ("period", "side", "result", "origin", "sort", "page")
-_DEFAULT = {"period": "a", "side": "a", "result": "a", "origin": "a", "sort": "r", "page": 1}
+_FIELDS = ("period", "side", "result", "origin", "sort", "page", "strat")
+_DEFAULT = {"period": "a", "side": "a", "result": "a", "origin": "a", "sort": "r", "page": 1, "strat": "a"}
 _VALID = {
     "side": {"a", "B", "S"},
     "result": {"a", "W", "L", "E", "O"},
     "origin": {"a", "b", "m", "l", "d", "x"},
     "sort": {"r", "o", "b", "w"},
+    "strat": {"a", *"0123456789"},
 }
 _RESULT_NAME = {"W": "WIN", "L": "LOSS", "E": "BE", "O": "OPEN"}
 _SORT_NEXT = {"r": "o", "o": "b", "b": "w", "w": "r"}
@@ -66,6 +68,16 @@ _ORIGIN_TEST = {
 }
 
 
+def _strat_keys():
+    """Installed strategies in a stable order, addressable by one digit in callback_data."""
+    return sorted(STRATEGIES)[:10]
+
+
+def _strat_key(code):
+    keys = _strat_keys()
+    return keys[int(code)] if code != "a" and int(code) < len(keys) else None
+
+
 def _valid_period(p):
     return p in ("t", "y", "w", "m", "a") or re.fullmatch(r"d\d{1,4}", p) is not None
 
@@ -78,7 +90,8 @@ def _encode(prefix, st, **chg):
 def _decode(data):
     parts = data.split(":")
     try:
-        st = dict(zip(_FIELDS, parts[1:7]))
+        st = dict(zip(_FIELDS, parts[1:len(_FIELDS) + 1]))
+        st.setdefault("strat", "a")                 # buttons rendered before the strategy filter existed
         st["page"] = min(MAX_PAGE, max(1, int(st["page"])))
         if not _valid_period(st["period"]):
             raise ValueError
@@ -131,6 +144,7 @@ _USAGE = (
     "• **Result:** `win` · `loss` · `be` · `open`\n"
     "• **Who/where:** `bot` · `manual` · `live` · `dry`\n"
     "• **Sort:** `newest` · `oldest` · `best` · `worst`  •  **Page:** `p2`\n\n"
+    "• **Strategy:** any strategy key, e.g. `trend_breakout`\n"
     "**Examples:** `/journal today bot win` · `/journal month sell loss` · `/journal all manual best`\n\n"
     "🤖 bot · 🖐️ manual · 🧪 dry-run (simulated)"
 )
@@ -183,6 +197,8 @@ def _parse_args(args):
             src.add(_SOURCE[t])
         elif t in _SORT:
             st["sort"] = _SORT[t]
+        elif t in _strat_keys():
+            st["strat"] = str(_strat_keys().index(t))
         else:
             return None, raw
     st["origin"] = _origin_code(who, src)
@@ -281,6 +297,7 @@ def _fetch_live_trades(since_utc):
             "source": "live",
             "who": "bot" if first.magic == magic else "manual",
             "symbol": last.symbol,
+            "strategy": link["strategy"] if link else None,
             "direction": direction,
             "volume": round(sum(d.volume for d in outs), 2),
             "entry": float(ins[0].price) if ins else None,
@@ -364,6 +381,7 @@ def _fetch_dry_trades():
             trades.append({
                 "source": "dry", "who": "bot",
                 "symbol": symbol, "direction": direction, "volume": round(lots, 2),
+                "strategy": s["strategy"],
                 "entry": entry, "exit": exit_p,
                 "opened": opened, "time": when,
                 "net_pnl": pnl, "result": res, "kind": kind,
@@ -393,6 +411,7 @@ def _build_view(st):
     test = _ORIGIN_TEST[org]
     want_res = _RESULT_NAME.get(st["result"])
     want_side = {"B": "BUY", "S": "SELL"}.get(st["side"])
+    want_strat = _strat_key(st["strat"])
 
     rows = []
     for t in trades:
@@ -406,6 +425,8 @@ def _build_view(st):
         if want_side and t["direction"] != want_side:
             continue
         if want_res and t["result"] != want_res:
+            continue
+        if want_strat and t.get("strategy") != want_strat:
             continue
         if not test(t):
             continue
@@ -468,6 +489,9 @@ def _filter_tag(st):
         "origin": {"b": "BOT", "m": "MANUAL", "l": "LIVE", "d": "DRY-RUN", "x": "BOT LIVE"},
     }
     parts = [names[k][st[k]] for k in ("side", "result", "origin") if st[k] in names[k]]
+    name = _strat_key(st["strat"])
+    if name:
+        parts.append(name)
     return f"  `[{' · '.join(parts)}]`" if parts else ""
 
 
@@ -510,6 +534,15 @@ def _keyboard(st, page, pages):
             InlineKeyboardButton("🔄", callback_data=_encode("j", st)),
         ],
     ]
+
+    keys = _strat_keys()
+    if keys:
+        cur = st["strat"]
+        idx = int(cur) if cur != "a" and int(cur) < len(keys) else None
+        nxt = "0" if idx is None else (str(idx + 1) if idx + 1 < len(keys) else "a")
+        label = "🧩 All strategies" if idx is None else f"🧩 {keys[idx]}"
+        kb.append([InlineKeyboardButton(f"{label} ↻", callback_data=_encode("j", st, strat=nxt, page=1))])
+
     if pages > 1:
         kb.append([
             InlineKeyboardButton("◀ Prev" if page > 1 else "·",
@@ -564,6 +597,16 @@ def _render(st, view):
                 lines.append(f"{lab}: `{len(pnls)}` trades · `{w}W` · `{money(sum(pnls), curr)}`")
             if "🧪 Dry-run" in by_origin:
                 lines.append("_Net P&L mixes simulated and real results — use 💰 Live / 🧪 Dry to separate._")
+
+        by_strat = defaultdict(list)
+        for t in closed:
+            if t.get("strategy"):
+                by_strat[t["strategy"]].append(t["net_pnl"])
+        if len(by_strat) > 1:
+            lines.append("")
+            for name, pnls in sorted(by_strat.items()):
+                w = sum(1 for p in pnls if p > _EPS)
+                lines.append(f"🧩 `{name}`: `{len(pnls)}` trades · `{w}W` · `{money(sum(pnls), curr)}`")
 
     # ---- ordering + paging
     key_fn, rev = {

@@ -67,3 +67,10 @@ def window_at(windows, hour):
 
 def window_label(w):
     return f"{w[0]:g}-{w[1]:g}"
+
+
+def window_state(hour, start, end):
+    """(is_open, hours until the window changes state) for a UTC fractional `hour`."""
+    if in_window(hour, start, end):
+        return True, ((end - hour) % 24) or 24.0
+    return False, (start - hour) % 24

@@ -10,8 +10,8 @@ from telegram.ext import ContextTypes
 from config import ALERT_STATE, TIMEFRAME_PRESETS, save_settings, apply_timeframe_mode
 from bot.registry import command, callback
 from bot.messaging import fit_lines
-from strategies import STRATEGIES, STRATEGY_PRESETS, get_params, plan_sweep, reset_runtime, gates_summary
-from utils.schedule import parse_windows
+from strategies import STRATEGIES, STRATEGY_PRESETS, get_params, plan_sweep, reset_runtime, gates_summary, get_runtime
+from utils.schedule import parse_windows, parse_schedule, window_label
 from core.db import (
     get_sweep_run, get_latest_sweep_run, get_sweep_results,
     count_sweep_runs, get_sweep_history, get_sweep_history_ranked,
@@ -145,6 +145,10 @@ async def _optimize_view(update: Update, args, chat_id):
         f"— `{len(rows)}` saved result(s)\n",
         f"🏆 **Results (by {rank_label}):**",
     ]
+
+    if run.get("window_text"):
+        lines.insert(1, f"🕒 **Entry window (UTC):** `{run['window_text']}`")
+
     lines.extend(_format_sweep_rows(rows, run["min_sample"], run["rank_mode"], axes))
     lines.append(f"\n💡 `/optimize apply {run_id} <rank>` to promote one of these.")
     if not sort_key:
@@ -272,6 +276,10 @@ async def _optimize_history(update: Update, args, chat_id):
 
 # ---------------------------------------------------------------- /optimize apply
 
+def _fmt_ws(ws):
+    return ",".join(window_label(w) for w in ws) or "24h"
+
+
 async def _optimize_apply(update: Update, args, chat_id):
     apply_args = args[1:]
     if not apply_args or not all(a.isdigit() for a in apply_args) or len(apply_args) > 2:
@@ -313,32 +321,60 @@ async def _optimize_apply(update: Update, args, chat_id):
             f"❌ Strategy `{skey}` is not installed anymore — nothing applied.", parse_mode="Markdown")
         return
 
-    store = ALERT_STATE.setdefault("strategy_params", {}).setdefault(skey, {})
+    # Only the swept axes are written: every other param keeps its current (possibly retuned) value.
     known = {prm.key for prm in strat.params}
+    swept = (set(_run_axes(run)) - {"strategies"}) & known or known
+    store = ALERT_STATE.setdefault("strategy_params", {}).setdefault(skey, {})
     changes = []
     for k, v in (row.get("params") or {}).items():
-        if k in known and store.get(k) != v:
+        if k in swept and store.get(k) != v:
             changes.append(f"• `{k}`: `{store.get(k)}` ➡️ `{v}`")
             store[k] = v
 
-    old_strategy = ALERT_STATE.get("active_strategy")
-    ALERT_STATE["active_strategy"] = skey
+    scheduled = {k for k, _, _ in parse_schedule(ALERT_STATE.get("strategy_schedule", "off"))}
+    notes, strat_line, tf_note, tf_switched = [], "", "", False
 
-    tf_note = ""
-    sweep_mode = run.get("timeframe_mode")
-    old_mode = ALERT_STATE.get("timeframe_mode")
-    if sweep_mode != old_mode and apply_timeframe_mode(sweep_mode):
-        tf_note = f"\n• **Timeframe:** `{old_mode}` ➡️ `{sweep_mode}` *(matches the backtest this result came from)*"
+    if scheduled:
+        # The schedule decides who trades: leave active_strategy alone.
+        if skey not in scheduled:
+            notes.append(f"`{skey}` is not in your schedule, so it will not trade — add it with `/set schedule ...`.")
+    else:
+        old_strategy = ALERT_STATE.get("active_strategy")
+        ALERT_STATE["active_strategy"] = skey
+        strat_line = f"• **Strategy:** `{old_strategy}` ➡️ `{skey}`\n"
 
-    reset_runtime()
+    sweep_mode, old_mode = run.get("timeframe_mode"), ALERT_STATE.get("timeframe_mode")
+    if sweep_mode and sweep_mode != old_mode:
+        if scheduled:
+            notes.append(f"swept on `{sweep_mode}` but live is `{old_mode}` — not switching, because every scheduled "
+                         f"strategy shares one timeframe. Use `/timeframe {sweep_mode}` if you want it.")
+        elif apply_timeframe_mode(sweep_mode):
+            tf_switched = True
+            tf_note = f"\n• **Timeframe:** `{old_mode}` ➡️ `{sweep_mode}` *(matches the backtest this result came from)*"
+
+    tested = run.get("window_text")
+    if tested and tested != "schedule":
+        try:
+            tested_ws = parse_windows(tested)
+        except ValueError:
+            tested_ws = None
+        live_ws, _src = resolve_windows(skey)
+        if tested_ws is not None and tested_ws != live_ws:
+            notes.append(f"swept on window `{_fmt_ws(tested_ws)}` but live runs it on `{_fmt_ws(live_ws)}` — "
+                         f"confirm with `/backtest 30 strategy={skey}`.")
+
+    if tf_switched:
+        reset_runtime()                  # the whole timeframe changed: every strategy starts clean
+    else:
+        get_runtime(skey).clear()        # only this strategy's params changed: leave the others' dedup alone
     save_settings()
 
     changes_txt = "\n".join(changes) if changes else "• _(parameters already at these values)_"
+    notes_txt = "".join(f"\n⚠️ {n}" for n in notes)
     await update.effective_message.reply_text(
-        f"✅ **Applied Sweep `#{run_id}` Result #{rank}**\n\n"
-        f"• **Strategy:** `{old_strategy}` ➡️ `{skey}`\n"
-        f"{changes_txt}"
-        f"{tf_note}\n\n"
+        f"✅ **Applied Sweep `#{run_id}` Result #{rank}** — `{skey}`\n\n"
+        f"{strat_line}{changes_txt}{tf_note}\n"
+        f"{notes_txt}\n\n"
         f"📊 *Backtested: Net `{row['net_r']}R` | WR `{row['win_rate']}%` "
         f"({row['wins']}W/{row['losses']}L) | DD `{row['max_drawdown_r']}R`*\n\n"
         "⚠️ *Live-armed execution now uses these parameters immediately — "
@@ -488,10 +524,18 @@ async def _optimize_run(update: Update, args, chat_id):
             f"window — saving the top `{len(saved_rows)}` anyway, flagged as low-sample.*"
         )
 
+    if window_arg is not None:
+        sweep_window = ",".join(window_label(w) for w in parse_windows(window_arg)) or "all"
+    elif len(keys) == 1:
+        sweep_window = ",".join(window_label(w) for w in resolve_windows(keys[0])[0]) or "all"
+    else:
+        sweep_window = "schedule"      # multi-strategy sweep: each strategy used its own schedule windows
+
     saved_rows = [{**g, "calmar": round(calmar_score(g), 4)} for g in saved_rows]
     run_id = log_sweep_run(
         chat_id=chat_id, symbol=symbol, timeframe_mode=label, days=days, rank_mode=rank_mode,
         axes=run_axes, min_sample=min_sample, elapsed_seconds=elapsed, rows=saved_rows,
+        window_text=sweep_window,
     )
 
     run_tag = f" | 💾 `#{run_id}`" if run_id else " | ⚠️ *not saved (DB error)*"

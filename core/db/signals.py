@@ -143,7 +143,7 @@ def get_dry_run_journal_signals():
     with get_db_connection() as conn:
         rows = conn.execute(
             "SELECT id, timestamp, updated_at, symbol, direction, entry_price, sl_price, "
-            "       tp1_price, tp2_price, score, status, dual_entry, "
+            "       tp1_price, tp2_price, score, status, dual_entry, strategy, "
             "       lots, exec_mode, fill_price, lots2, exec_mode2, fill_price2 "
             "FROM signals "
             "WHERE status != 'SKIPPED' AND (exec_mode = 'DRY' OR exec_mode2 = 'DRY') "
@@ -153,19 +153,19 @@ def get_dry_run_journal_signals():
 
 
 def get_live_signal_links():
-    """Maps live position tickets back to the signal that opened them: {ticket: {id, leg, score}}."""
+    """Maps live position tickets back to the signal that opened them: {ticket: {id, leg, score, strategy}}."""
     with get_db_connection() as conn:
         rows = conn.execute(
-            "SELECT id, score, ticket, ticket2, exec_mode, exec_mode2 FROM signals "
+            "SELECT id, score, strategy, ticket, ticket2, exec_mode, exec_mode2 FROM signals "
             "WHERE (exec_mode = 'LIVE' AND ticket IS NOT NULL) "
             "   OR (exec_mode2 = 'LIVE' AND ticket2 IS NOT NULL)"
         ).fetchall()
     links = {}
     for r in rows:
         if r["exec_mode"] == "LIVE" and r["ticket"]:
-            links[int(r["ticket"])] = {"id": r["id"], "leg": 1, "score": r["score"]}
+            links[int(r["ticket"])] = {"id": r["id"], "leg": 1, "score": r["score"], "strategy": r["strategy"]}
         if r["exec_mode2"] == "LIVE" and r["ticket2"]:
-            links[int(r["ticket2"])] = {"id": r["id"], "leg": 2, "score": r["score"]}
+            links[int(r["ticket2"])] = {"id": r["id"], "leg": 2, "score": r["score"], "strategy": r["strategy"]}
     return links
 
 

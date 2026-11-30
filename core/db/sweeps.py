@@ -10,9 +10,10 @@ _RANK_COLUMNS = ("net_r", "total_trades", "avg_r", "max_drawdown_r", "win_rate",
                  "wins", "losses", "strategy")
 
 
-def log_sweep_run(chat_id, symbol, timeframe_mode, days, rank_mode, axes, min_sample, elapsed_seconds, rows):
+def log_sweep_run(chat_id, symbol, timeframe_mode, days, rank_mode, axes, min_sample, elapsed_seconds, rows,
+                  window_text=None):
     """Persists a completed /optimize sweep run. `axes` = swept axis names; each row carries
-    {"strategy", "params": {...}, metrics...}. Legacy columns are still filled where they apply."""
+    {"strategy", "params": {...}, metrics...}. window_text = the entry window the sweep ran on."""
     try:
         with get_db_connection() as conn:
             cursor = conn.cursor()
@@ -20,13 +21,13 @@ def log_sweep_run(chat_id, symbol, timeframe_mode, days, rank_mode, axes, min_sa
                 INSERT INTO sweep_runs
                 (chat_id, symbol, timeframe_mode, days, rank_mode,
                  swept_strategies, swept_sl, swept_rsi, swept_rrr, swept_score,
-                 min_sample, elapsed_seconds, axes_json)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 min_sample, elapsed_seconds, axes_json, window_text)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, (
                 chat_id, symbol, timeframe_mode, days, rank_mode,
                 int("strategies" in axes), int("sl_mult" in axes), int("rsi_buy" in axes or "rsi_sell" in axes),
                 int("min_rrr" in axes), int("min_score" in axes),
-                min_sample, elapsed_seconds, json.dumps(list(axes)),
+                min_sample, elapsed_seconds, json.dumps(list(axes)), window_text,
             ))
             run_id = cursor.lastrowid
 

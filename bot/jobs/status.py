@@ -4,6 +4,7 @@ from datetime import datetime, timezone, timedelta
 
 from config import ALERT_STATE, BOT_START_TIME
 from strategies import active_strategies, get_params, sizing_summary, gates_summary
+from utils.schedule import parse_schedule, window_state
 from core.db import get_sl_cooldown_remaining_s
 from core.mt5 import check_mt5_alive
 from core.execution import list_managed_positions
@@ -20,6 +21,23 @@ def format_uptime(delta: timedelta) -> str:
     if hours or days: parts.append(f"{hours}h")
     parts.append(f"{minutes}m")
     return " ".join(parts)
+
+
+def _schedule_lines():
+    """One line per schedule entry: open/closed and the time to the next change (UTC)."""
+    try:
+        entries = parse_schedule(ALERT_STATE.get("strategy_schedule", "off"))
+    except ValueError:
+        return []
+    now = datetime.now(timezone.utc)
+    hour = now.hour + now.minute / 60.0
+    out = []
+    for key, start, end in entries:
+        is_open, hours = window_state(hour, start, end)
+        m = int(round(hours * 60))
+        out.append(f"   {'🟢' if is_open else '⚪'} `{key}` {start:g}-{end:g} — "
+                   f"{'closes' if is_open else 'opens'} in `{m // 60}h{m % 60:02d}m`")
+    return out
 
 
 async def build_status_snapshot() -> str:
@@ -55,6 +73,7 @@ async def build_status_snapshot() -> str:
         f"• **Auto-Trade:** {trade_mode} | **Open Positions:** `{open_managed}`\n"
         f"• **Active Now:** {strat_line}\n"
         f"• **Schedule (UTC):** `{schedule}`\n"
+        + "".join(line + "\n" for line in _schedule_lines()) +
         f"• **Sizing:** `{sizing_summary(active[0].key if active else None)}`\n"
         f"• **Timeframe Mode:** `{ALERT_STATE['timeframe_mode']}`\n"
         f"• **Hard Gates:** `{gates_txt}`\n"

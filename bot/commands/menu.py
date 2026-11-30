@@ -3,7 +3,7 @@ from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.ext import ContextTypes
 
 from config import ALERT_STATE, TIMEFRAME_PRESETS, save_settings, apply_timeframe_mode
-from strategies import STRATEGY_PRESETS, get_strategy, get_params, reset_runtime, sizing_summary
+from strategies import STRATEGY_PRESETS, get_strategy, get_params, reset_runtime, sizing_summary, active_strategies
 from bot.registry import command, callback
 
 
@@ -12,17 +12,19 @@ from bot.registry import command, callback
 async def menu_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     scanner_status = "🔴 OFF" if not ALERT_STATE.get("scanner_enabled") else "🟢 ON"
     tf_mode = ALERT_STATE.get("timeframe_mode", "scalp").upper()
-    strat = get_strategy(ALERT_STATE.get("active_strategy"))
-    strat_name = strat.key.replace("_", " ").upper() if strat else "NONE"
-    strat_summary = strat.summary(get_params(strat.key)) if strat else "—"
+    active = active_strategies()
+    strat_name = " + ".join(s.key.replace("_", " ").upper() for s in active) or "NONE"
+    strat_summary = " | ".join(s.summary(get_params(s.key)) for s in active) or "—"
+    schedule = ALERT_STATE.get("strategy_schedule", "off")
 
     text = (
         "🎛️ **TRADING BUTLER CONTROL DASHBOARD**\n\n"
         f"• **Scanner:** `{scanner_status}`\n"
-        f"• **Active Strategy:** `{strat_name}`\n"
+        f"• **Active Now:** `{strat_name}`\n"
         f"• **Settings:** `{strat_summary}`\n"
+        f"• **Schedule (UTC):** `{schedule}`\n"
         f"• **Timeframe Preset:** `{tf_mode}`\n"
-        f"• **Sizing:** `{sizing_summary(strat.key if strat else None)}`\n\n"
+        f"• **Sizing:** `{sizing_summary(active[0].key if active else None)}`\n\n"
         "Tap a button below for instant quick actions:"
     )
     keyboard = [
