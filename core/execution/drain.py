@@ -5,7 +5,7 @@ import logging
 from config import ALERT_STATE
 from core.db import attach_trade_execution, set_signal_status
 from core.execution.common import EXEC_LOCK, fixed_lot
-from core.execution.gates import trade_slot_blocker
+from core.execution.gates import trade_slot_blocker, max_open_trades
 from core.execution.intents import take_pending
 from core.execution.orders import open_position
 from core.mt5 import get_tick
@@ -51,7 +51,7 @@ def _drain_batch(batch):
             reports.append(f"❌ **Execution skipped** — zero SL distance on {direction} {symbol}.")
             continue
 
-        if symbol in handled_symbols:
+        if symbol in handled_symbols and max_open_trades() <= 1:
             blocker = "another signal on this symbol was already handled this cycle."
         else:
             blocker = trade_slot_blocker(symbol, exclude_signal_id=intent["signal_id"])

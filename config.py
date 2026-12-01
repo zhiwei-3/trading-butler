@@ -88,6 +88,8 @@ SCHEMA = (
     # ---- trade execution (see /trade)
     Setting("auto_trade_enabled", False, boolean),            # safe default: disarmed
     Setting("trade_dry_run", True, boolean),                  # safe default: orders are built but never sent
+    Setting("max_open_trades", 1, num(1, 20, integer=True), ("max_open", "max_positions"),
+            "Max Open Trades", "Trade Execution"),
     Setting("fixed_lot_size", 0.01, num(0, 10, lo_open=True), ("lot", "fixed_lot"),
             "Fixed Lot / Leg", "Trade Execution"),
     Setting("magic_number", 770077, num(1, 2**31 - 1, integer=True), ("magic",),

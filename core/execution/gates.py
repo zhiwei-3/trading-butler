@@ -1,44 +1,69 @@
 # core/execution/gates.py
-"""The one-trade-at-a-time gate and the pre-send checks. FAIL CLOSED: when MT5 or the DB can't be
+"""The open-trade gate and the pre-send checks. FAIL CLOSED: when MT5 or the DB can't be
 queried, no new trade opens."""
 
 from core.mt5 import mt5
 
 from config import ALERT_STATE
-from core.db import count_live_trades_today, get_open_executed_signals
+from core.db import count_live_trades_today, get_open_executed_signals, get_active_live_signals
 from core.execution.common import FILL_COOLDOWN_S, seconds_since_fill
 from core.execution.intents import pending_intent_count
 from core.execution.positions import fetch_managed
 from core.mt5 import MT5_LOCK, init_mt5
 
 
+def max_open_trades():
+    try:
+        return max(1, int(ALERT_STATE.get("max_open_trades", 1)))
+    except (TypeError, ValueError):
+        return 1
+
+
+def _tickets(sig):
+    return {int(t) for t in (sig["ticket"], sig["ticket2"]) if t}
+
+
 def trade_slot_blocker(symbol, exclude_signal_id=None):
-    """One-trade-at-a-time gate. FAILS CLOSED. Returns None if a new idea may open.
+    """Open-trade gate. FAILS CLOSED. Returns None if a new idea may open.
+    A "trade" is one signal (a dual entry's two legs count once).
     exclude_signal_id: the signal being evaluated (so it never blocks itself)."""
+    cap = max_open_trades()
+
     if seconds_since_fill() < FILL_COOLDOWN_S:
         return "a trade was just opened — waiting for the position list to settle."
 
-    if pending_intent_count() > 0 and exclude_signal_id is None:
-        return "another signal is already queued for execution."
+    queued = pending_intent_count() if exclude_signal_id is None else 0
 
-    # Dry-run has no real MT5 positions, so the DB is the source of truth for
-    # "is a simulated trade still open?".
+    # Dry-run has no real MT5 positions, so the DB is the source of truth for simulated trades.
     if ALERT_STATE.get("trade_dry_run", True):
         try:
             open_sigs = get_open_executed_signals(exclude_id=exclude_signal_id)
         except Exception as e:
             return f"Could not verify simulated open trades ({e}) — failing closed."
-        if open_sigs:
-            ids = ", ".join(f"#{s['id']}" for s in open_sigs)
-            return f"already holding simulated position from signal(s) {ids}."
+        if len(open_sigs) + queued >= cap:
+            ids = ", ".join(f"#{s['id']}" for s in open_sigs) or "none"
+            return f"max open trades reached ({len(open_sigs) + queued}/{cap}; simulated: {ids}, queued: {queued})."
+        return None
 
     if not init_mt5():
         return "MT5 terminal unreachable — cannot verify open positions."
     managed = fetch_managed(symbol)
     if managed is None:
         return "Could not verify open positions (MT5 query failed) — failing closed."
-    if managed:
-        return f"already holding position(s) {', '.join(f'#{p.ticket}' for p in managed)}."
+
+    open_tickets = {int(p.ticket) for p in managed}
+    try:
+        signals = get_active_live_signals()
+    except Exception as e:
+        return f"Could not verify open signals ({e}) — failing closed."
+    owners = [s for s in signals if s["id"] != exclude_signal_id and _tickets(s) & open_tickets]
+    owned = set().union(*[_tickets(s) for s in signals]) if signals else set()
+    orphans = open_tickets - owned                      # bot positions not linked to any signal: each counts as one
+
+    open_n = len(owners) + len(orphans) + queued
+    if open_n >= cap:
+        held = ", ".join(f"#{t}" for t in sorted(open_tickets)) or "none"
+        return f"max open trades reached ({open_n}/{cap}; positions: {held}, queued: {queued})."
     return None
 
 
