@@ -165,7 +165,7 @@ def _fresh_state(strat, p):
 
 def _replay(prepared, strategies, entries, symbol, days, spread_pips, progress_callback, track_lost):
     """
-    One pass over the entry bars for one or more strategies that share ONE trade slot and ONE SL cooldown.
+    One pass over the entry bars for one or more strategies that share up to max_open_trades trade slots and SL cooldowns.
       strategies: {key: (Strategy, Params)}
       entries:    [(key, (start, end) | None)] in priority order - the shape of the live schedule
                   (None = unrestricted). Window membership is decided on the bar's CLOSE time, in UTC.
@@ -236,12 +236,14 @@ def _replay(prepared, strategies, entries, symbol, days, spread_pips, progress_c
     cd_mins = int(ALERT_STATE.get("sl_cooldown_minutes", 30)) if ALERT_STATE.get("sl_cooldown_enabled", True) else 0
     cooldown = np.timedelta64(cd_mins, "m")
 
-    trades, factor_stats, equity = [], {}, [0.0]
+    max_open = max(1, int(ALERT_STATE.get("max_open_trades", 1)))
+    trades, factor_stats = [], {}
     lost = defaultdict(lambda: defaultdict(int))       # key -> {"hold:<owner>" | "cooldown": count}
     overridden = defaultdict(int)                      # key -> signals that lost the slot to a higher priority
     probe = {}                                         # key -> throwaway state copy for the current blocked episode
-    blocked_until = hold_until = time_arr[0] if len(time_arr) else np.datetime64('1970-01-01T00:00:00')
-    hold_owner = None
+    open_trades = []                                   # [{"close", "owner"}] trades still running at the current bar
+    cd_windows = []                                    # [(start, end)] SL cooldowns; one only starts when its trade closes
+    peak_open = 0
 
     total_iters = max(1, len(df_entry) - test_start_idx)
     last_reported_pct = -1
@@ -281,7 +283,11 @@ def _replay(prepared, strategies, entries, symbol, days, spread_pips, progress_c
         if not active:
             continue
 
-        blocked = ts < blocked_until
+        open_trades = [t for t in open_trades if t["close"] > ts]
+        cd_windows = [w for w in cd_windows if w[1] > ts]
+        slot_full = len(open_trades) >= max_open
+        in_cooldown = any(w[0] <= ts < w[1] for w in cd_windows)
+        blocked = slot_full or in_cooldown
         if blocked and not track_lost:
             continue
         if not blocked and probe:
@@ -333,7 +339,8 @@ def _replay(prepared, strategies, entries, symbol, days, spread_pips, progress_c
             macro_store=macro_store, macro_key=mc,
         )
 
-        winner = None
+        winners = []
+        slots_free = max_open - len(open_trades)
         for r, wid, ctx_bar, st in candidates:
             if r["gate_vol"] and not view.get("vol_filter_ok"):
                 continue
@@ -356,62 +363,70 @@ def _replay(prepared, strategies, entries, symbol, days, spread_pips, progress_c
             if trade is None:
                 continue
             if blocked:
-                lost[r["key"]][f"hold:{hold_owner}" if ts < hold_until else "cooldown"] += 1
-            elif winner is None:
-                winner = (r, wid, trade)
+                if slot_full:
+                    holder = min(open_trades, key=lambda t: t["close"])["owner"]   # the trade that frees a slot first
+                    lost[r["key"]][f"hold:{holder}"] += 1
+                else:
+                    lost[r["key"]]["cooldown"] += 1
+            elif len(winners) < slots_free:
+                winners.append((r, wid, trade))
             else:
                 overridden[r["key"]] += 1                 # live: alert-only, the slot is already claimed
-        if winner is None:
+        if not winners:
             continue
 
-        r, wid, trade = winner
-        is_dual = r["strat"].is_dual(trade["score"], r["p"])
-        outcome, close_time = _simulate_trade(df_entry, i, trade, spread_price=spread_price, dual=is_dual)
-        hold_until = blocked_until = close_time
-        hold_owner = r["key"]
-        if outcome == "HIT_SL" and cd_mins > 0:
-            blocked_until = close_time + cooldown
+        for r, wid, trade in winners:
+            is_dual = r["strat"].is_dual(trade["score"], r["p"])
+            outcome, close_time = _simulate_trade(df_entry, i, trade, spread_price=spread_price, dual=is_dual)
+            open_trades.append({"close": close_time, "owner": r["key"]})
+            peak_open = max(peak_open, len(open_trades))
+            if outcome == "HIT_SL" and cd_mins > 0:
+                cd_windows.append((close_time, close_time + cooldown))
+
+            tp1_r = trade["tp1_dist"] / trade["sl_dist"] if trade["sl_dist"] > 0 else 0.0
+            tp2_r = trade["tp2_dist"] / trade["sl_dist"] if trade["sl_dist"] > 0 else 0.0
+
+            if outcome == "HIT_SL":
+                r_multiple = -1.0
+            elif outcome == "OPEN":
+                r_multiple = 0.0
+            elif not is_dual:
+                r_multiple = round(tp1_r, 2)                    # single leg closes at TP1
+            elif outcome == "HIT_TP1":
+                r_multiple = round(tp1_r / 2, 2)                # leg1 TP1 + runner BE
+            else:                                               # HIT_TP2
+                r_multiple = round((tp1_r + tp2_r) / 2, 2)
+
+            trades.append({
+                "time": ts, "strategy": r["key"], "window": wid,
+                "direction": trade["direction"], "entry": trade["entry"],
+                "sl": trade["sl_price"], "tp1": trade["tp1_price"], "tp2": trade["tp2_price"],
+                "score": trade["score"], "outcome": outcome, "r_multiple": r_multiple,
+                "closed_at": close_time,
+            })
+
+            won = outcome in ("HIT_TP1", "HIT_TP2")
+            if outcome in ("HIT_TP1", "HIT_TP2", "HIT_SL"):
+                for label, earned, possible in trade.get("breakdown", []):
+                    if possible <= 0:
+                        continue
+                    fs = factor_stats.setdefault(label, {"wins": 0, "present": 0})
+                    if earned == possible:
+                        fs["present"] += 1
+                        if won:
+                            fs["wins"] += 1
         probe.clear()
-
-        tp1_r = trade["tp1_dist"] / trade["sl_dist"] if trade["sl_dist"] > 0 else 0.0
-        tp2_r = trade["tp2_dist"] / trade["sl_dist"] if trade["sl_dist"] > 0 else 0.0
-
-        if outcome == "HIT_SL":
-            r_multiple = -1.0
-        elif outcome == "OPEN":
-            r_multiple = 0.0
-        elif not is_dual:
-            r_multiple = round(tp1_r, 2)                    # single leg closes at TP1
-        elif outcome == "HIT_TP1":
-            r_multiple = round(tp1_r / 2, 2)                # leg1 TP1 + runner BE
-        else:                                               # HIT_TP2
-            r_multiple = round((tp1_r + tp2_r) / 2, 2)
-
-        trades.append({
-            "time": ts, "strategy": r["key"], "window": wid,
-            "direction": trade["direction"], "entry": trade["entry"],
-            "sl": trade["sl_price"], "tp1": trade["tp1_price"], "tp2": trade["tp2_price"],
-            "score": trade["score"], "outcome": outcome, "r_multiple": r_multiple,
-            "closed_at": close_time,
-        })
-        equity.append(round(equity[-1] + r_multiple, 2))
-
-        won = outcome in ("HIT_TP1", "HIT_TP2")
-        if outcome in ("HIT_TP1", "HIT_TP2", "HIT_SL"):
-            for label, earned, possible in trade.get("breakdown", []):
-                if possible <= 0:
-                    continue
-                fs = factor_stats.setdefault(label, {"wins": 0, "present": 0})
-                if earned == possible:
-                    fs["present"] += 1
-                    if won:
-                        fs["wins"] += 1
 
     if progress_callback:
         try:
             progress_callback(100)
         except Exception:
             pass
+
+    # Overlapping trades close out of order, so the curve (and max drawdown) must follow CLOSE time.
+    equity = [0.0]
+    for t in sorted(trades, key=lambda t: t["closed_at"]):
+        equity.append(round(equity[-1] + t["r_multiple"], 2))
 
     total = len(trades)
     wins = sum(1 for t in trades if t["outcome"] in ("HIT_TP1", "HIT_TP2"))
@@ -454,6 +469,7 @@ def _replay(prepared, strategies, entries, symbol, days, spread_pips, progress_c
         "per_strategy": per,
         "lost": {k: dict(v) for k, v in lost.items()},
         "overridden": dict(overridden),
+        "max_open_trades": max_open, "peak_open": peak_open,
     }
 
 
@@ -487,7 +503,7 @@ def run_backtest(symbol, days=30, timeframe_mode=None, spread_pips=2.0, progress
 
 def run_backtest_schedule(symbol, days=30, timeframe_mode=None, spread_pips=2.0, progress_callback=None,
                           _prepared=None):
-    """EVERY scheduled strategy on one timeline: one trade slot, one SL cooldown, schedule order = priority."""
+    """EVERY scheduled strategy on one timeline: up to max_open_trades trade slots, SL cooldowns, schedule order = priority."""
     try:
         sched = parse_schedule(ALERT_STATE.get("strategy_schedule", "off"))
     except ValueError as e:

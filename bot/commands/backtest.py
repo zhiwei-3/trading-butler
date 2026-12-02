@@ -124,6 +124,7 @@ async def _reply_single(message, result, display):
         f"🧪 **BACKTEST RESULTS — {result['mode'].upper()}** ({result['days']}d)\n"
         f"⚙️ **Strategy:** `{result['strategy'].replace('_', ' ').upper()}`{override_note}\n"
         f"🕒 **Entry window (UTC):** {_window_text(result)}\n"
+        f"🧮 **Max open trades:** `{result['max_open_trades']}` (peak used: `{result['peak_open']}`)\n"
         f"**--- Parameters Used ---**\n{param_lines}\n"
         f"• **Hard Gates:** {gates_summary(Params(result['params']))}\n\n"
         f"**--- Performance ---**\n"
@@ -177,7 +178,7 @@ async def _reply_schedule(message, result):
     msg = (
         f"🧪 **SCHEDULE REPLAY — {result['mode'].upper()}** ({result['days']}d)\n"
         f"🕒 **Schedule (UTC):** `{result['schedule']}`\n"
-        f"🧩 One trade slot + one SL cooldown shared by all strategies, as live.\n\n"
+        f"🧩 Up to `{result['max_open_trades']}` open trade(s) (peak `{result['peak_open']}`) + one SL cooldown shared by all strategies, as live.\n\n"
         f"**--- Combined ---**\n"
         f"• **Trades:** `{result['total_trades']}` | **Wins:** `{result['wins']}` | **Losses:** `{result['losses']}` | **Open:** `{result['open']}`\n"
         f"• **Win Rate:** `{result['win_rate']}%` | **Avg R:** `{result['avg_r']}R` | **Net R:** `{result['net_r']}R`\n"
