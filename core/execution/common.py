@@ -9,7 +9,7 @@ from core.mt5 import mt5
 from config import ALERT_STATE
 
 MAX_SEND_RETRIES = 3
-FILL_COOLDOWN_S = 20                 # block new trade ideas this long after any fill
+FILL_COOLDOWN_S = 5                  # block new trade ideas this long after any fill (positions_get settle time)
 
 EXEC_LOCK = threading.Lock()         # serialises check-and-open so two drains can never interleave
 
@@ -72,3 +72,10 @@ def mark_fill():
 
 def seconds_since_fill():
     return time.monotonic() - _last_fill_at
+
+
+def wait_for_fill_settle():
+    """BLOCKING. Sleeps out the post-fill cooldown so a queued second intent waits instead of being skipped."""
+    remaining = FILL_COOLDOWN_S - seconds_since_fill()
+    if 0 < remaining <= FILL_COOLDOWN_S:
+        time.sleep(remaining)

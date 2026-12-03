@@ -305,7 +305,10 @@ def _close_position(ticket, lots=None):
                 remember_filling(pos.symbol, filling)
                 return {"ok": True, "closed": close_vol, "price": float(result.price or price),
                         "reason": f"Closed {close_vol} lots."}
-            if result.retcode == RC_INVALID_FILL:
+            if result.retcode in RC_FILL_REJECTS:
+                # Unsupported filling mode (10030, or 10013 on some brokers): nothing executed, try the next mode.
+                forget_filling(pos.symbol)
+                last_reason = f"{rc_text(result.retcode)} — {result.comment} (filling={filling})"
                 continue
             last_reason = f"{rc_text(result.retcode)} — {result.comment}"
             if result.retcode not in RC_RETRYABLE:

@@ -68,6 +68,8 @@ def trade_slot_blocker(symbol, exclude_signal_id=None):
 
 
 def preflight(symbol, bypass_position_cap=False, dry=None):
+    """bypass_position_cap is only set for leg 2 of a dual entry: it belongs to a trade idea leg 1 already
+    cleared, so neither the open-trade slot gate nor the daily fill cap may refuse it."""
     dry = ALERT_STATE.get("trade_dry_run", True) if dry is None else dry
     if not init_mt5():
         return False, "MT5 terminal unreachable."
@@ -93,8 +95,8 @@ def preflight(symbol, bypass_position_cap=False, dry=None):
         if blocker:
             return False, blocker[:1].upper() + blocker[1:]
 
-    day_n = count_live_trades_today()
-    day_cap = int(ALERT_STATE.get("max_daily_trades", 5))
-    if not dry and day_n >= day_cap:
-        return False, f"Daily execution cap reached ({day_n}/{day_cap})."
+        day_n = count_live_trades_today()
+        day_cap = int(ALERT_STATE.get("max_daily_trades", 5))
+        if not dry and day_n >= day_cap:
+            return False, f"Daily execution cap reached ({day_n}/{day_cap})."
     return True, ""

@@ -102,19 +102,21 @@ def package_signal(a, direction, close_price, sl_price, tp1_price, tp2_price, ba
     pos_info = ""
     if blocker:
         exec_note = f"⏭️ *Alert only — no order placed:* {blocker}\n\n"
+    elif not ALERT_STATE.get("auto_trade_enabled"):
+        exec_note = ("📝 *Auto-trade is OFF — alert and paper-tracking only, no order will be placed "
+                     "(`/trade on` arms dry-run).*\n\n")
     else:
-        if ALERT_STATE.get("auto_trade_enabled"):
-            mode_lbl = "DRY-RUN" if ALERT_STATE.get("trade_dry_run", True) else "LIVE"
-            if dual:
-                exec_note = (
-                    f"🤖 *Auto-trade {mode_lbl}* — 2 legs of `{lot_disp}` lots each: Leg 1 closes fully "
-                    f"at TP1, Leg 2's SL trails to break-even the moment TP1 hits and runs for TP2.\n\n"
-                )
-            else:
-                exec_note = (
-                    f"🤖 *Auto-trade {mode_lbl}* — 1 leg of `{lot_disp}` lots, targeting **TP1 only** "
-                    f"(this setup is single-leg).\n\n"
-                )
+        mode_lbl = "DRY-RUN" if ALERT_STATE.get("trade_dry_run", True) else "LIVE"
+        if dual:
+            exec_note = (
+                f"🤖 *Auto-trade {mode_lbl}* — 2 legs of `{lot_disp}` lots each: Leg 1 closes fully "
+                f"at TP1, Leg 2's SL trails to break-even the moment TP1 hits and runs for TP2.\n\n"
+            )
+        else:
+            exec_note = (
+                f"🤖 *Auto-trade {mode_lbl}* — 1 leg of `{lot_disp}` lots, targeting **TP1 only** "
+                f"(this setup is single-leg).\n\n"
+            )
         sizing_line = sizing_text if sizing_text else f"`{lot_disp}` lots per leg (fixed)"
         pos_info = (
             f"💼 **Position Plan:**\n"

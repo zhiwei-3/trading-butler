@@ -4,7 +4,7 @@
 import logging
 from config import ALERT_STATE
 from core.db import attach_trade_execution, set_signal_status
-from core.execution.common import EXEC_LOCK, fixed_lot
+from core.execution.common import EXEC_LOCK, fixed_lot, wait_for_fill_settle
 from core.execution.gates import trade_slot_blocker, max_open_trades
 from core.execution.intents import take_pending
 from core.execution.orders import open_position
@@ -51,6 +51,10 @@ def _drain_batch(batch):
             reports.append(f"❌ **Execution skipped** — zero SL distance on {direction} {symbol}.")
             continue
 
+        # A previous intent in this batch may have just filled: wait for the position list to settle
+        # instead of skipping this (valid) signal.
+        wait_for_fill_settle()
+
         if symbol in handled_symbols and max_open_trades() <= 1:
             blocker = "another signal on this symbol was already handled this cycle."
         else:
@@ -62,7 +66,9 @@ def _drain_batch(batch):
 
         tick = get_tick(symbol)
         if tick is not None:
-            live = tick.ask if direction == "BUY" else tick.bid
+            # Signal prices come from MT5 candles, which are BID-based for both directions. Comparing a BUY's
+            # price to the ASK would count the spread as "drift" and abort BUYs far more often than SELLs.
+            live = tick.bid
             drift_pct = abs(live - intent["entry"]) / sl_dist * 100.0
             max_drift = float(ALERT_STATE.get("max_entry_drift_pct", 25.0))
             if drift_pct > max_drift:
@@ -78,7 +84,7 @@ def _drain_batch(batch):
 
         legs = [(1, "TP1", intent["tp1"], False)]
         if dual:
-            legs.append((2, "TP2", intent["tp2"], True))  # only leg 2 bypasses the gate
+            legs.append((2, "TP2", intent["tp2"], True))  # only leg 2 bypasses the slot gate and daily cap
 
         leg_lines = []
         leg1_ok = False
