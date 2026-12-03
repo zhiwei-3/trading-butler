@@ -369,13 +369,13 @@ def _replay(prepared, strategies, entries, symbol, days, spread_pips, progress_c
                 else:
                     lost[r["key"]]["cooldown"] += 1
             elif len(winners) < slots_free:
-                winners.append((r, wid, trade))
+                winners.append((r, wid, trade, values))
             else:
                 overridden[r["key"]] += 1                 # live: alert-only, the slot is already claimed
         if not winners:
             continue
 
-        for r, wid, trade in winners:
+        for r, wid, trade, values in winners:
             is_dual = r["strat"].is_dual(trade["score"], r["p"])
             outcome, close_time = _simulate_trade(df_entry, i, trade, spread_price=spread_price, dual=is_dual)
             open_trades.append({"close": close_time, "owner": r["key"]})
@@ -403,6 +403,9 @@ def _replay(prepared, strategies, entries, symbol, days, spread_pips, progress_c
                 "sl": trade["sl_price"], "tp1": trade["tp1_price"], "tp2": trade["tp2_price"],
                 "score": trade["score"], "outcome": outcome, "r_multiple": r_multiple,
                 "closed_at": close_time,
+                # chart data
+                "dual": is_dual, "entry_idx": i,
+                "near_zone": values.get("near_zone"), "order_block": values.get("order_block"),
             })
 
             won = outcome in ("HIT_TP1", "HIT_TP2")
@@ -470,6 +473,7 @@ def _replay(prepared, strategies, entries, symbol, days, spread_pips, progress_c
         "lost": {k: dict(v) for k, v in lost.items()},
         "overridden": dict(overridden),
         "max_open_trades": max_open, "peak_open": peak_open,
+        "df_entry": df_entry, "broker_offset_s": broker_offset_s, "entry_tf": preset["entry"],
     }
 
 

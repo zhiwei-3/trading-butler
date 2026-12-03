@@ -12,8 +12,10 @@ from .alert import generate_signal_chart
 from .outcome import generate_outcome_chart
 from .journal import generate_journal_chart
 from .equity import generate_equity_chart
+from .backtest import build_backtest_charts, generate_backtest_trade_chart
 
 __all__ = [
     "CHART_LOCK", "generate_chart_snapshot", "generate_signal_chart",
     "generate_outcome_chart", "generate_journal_chart", "generate_equity_chart",
+    "build_backtest_charts", "generate_backtest_trade_chart",
 ]

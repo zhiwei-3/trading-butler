@@ -1,30 +1,50 @@
 import logging
 import asyncio
-from telegram import Update
+from telegram import Update, InputMediaPhoto
+from telegram.error import TelegramError
 from telegram.ext import ContextTypes
 
 from config import ALERT_STATE, TIMEFRAME_PRESETS
 from bot.registry import command, callback
+from bot.messaging import strip_md
 from strategies import STRATEGIES, STRATEGY_PRESETS, find_param, get_params, Params, gates_summary
 from utils.schedule import parse_windows
 from core.mt5 import get_gold_symbol
 from core.backtester import run_backtest, run_backtest_schedule
-from charts import generate_equity_chart
+from charts import generate_equity_chart, build_backtest_charts
 from ._common import admin_only
 
 _STRAT_KEYS = ("strategy", "strat")
 _WINDOW_KEYS = ("window", "win")
+_CHART_MODES = ("mix", "overview", "worst", "best", "losers", "wins", "first", "random")
 
 _USAGE = (
-    "⚠️ **Usage:** `/backtest <days> [mode] [overrides...]` · `/backtest <days> [mode] schedule`\n\n"
+    "⚠️ **Usage:** `/backtest <days> [mode] [overrides...] [charts]` · `/backtest <days> [mode] schedule [charts]`\n\n"
     "**`schedule`** replays EVERY scheduled strategy on one timeline (one trade slot, one SL cooldown, "
     "schedule order = priority) and reports how they interfere.\n\n"
     "**Overrides (one-off, never touch live settings):**\n"
     "• `strategy=<key>` — run a different strategy\n"
     "• `window=7-10,13-16` — entry windows in UTC hours (default: this strategy's schedule windows; `all` = 24h)\n"
     "• `<param>=<value>` — any parameter of that strategy (see `/set strategies`)\n\n"
-    "**Example:** `/backtest 30 scalp rrr=2.0 sl=1.5`"
+    "**Trade charts:** `charts` or `charts=<mode>[:n]`\n"
+    "• modes: `mix` (overview + n worst + n best, default) · `overview` · `worst` · `best` · `losers` · `wins` · `first` · `random`\n"
+    "• `n` = trades per set, 1-8 (default 3)\n\n"
+    "**Examples:** `/backtest 30 scalp rrr=2.0 sl=1.5` · `/backtest 14 charts=worst:5`"
 )
+
+
+def _parse_charts(tok):
+    """'charts' | 'charts=worst' | 'charts=best:5' -> ((mode, n), error)."""
+    spec = tok.partition("=")[2] or "mix"
+    mode, _, n = spec.partition(":")
+    if mode not in _CHART_MODES:
+        return None, f"Unknown charts mode `{mode}`. Valid: `{'`, `'.join(_CHART_MODES)}`."
+    count = 3
+    if n:
+        if not n.isdigit() or not (1 <= int(n) <= 8):
+            return None, "Charts count must be a whole number from 1 to 8 (e.g. `charts=worst:5`)."
+        count = int(n)
+    return (mode, count), None
 
 
 def _parse_backtest_overrides(tokens):
@@ -93,6 +113,40 @@ async def _send_with_chart(message, text, chart_buf, chart_caption):
         await message.reply_photo(photo=chart_buf, caption=chart_caption, parse_mode="Markdown")
     else:
         await message.reply_text(text, parse_mode="Markdown")
+
+
+# ---------------------------------------------------------------- trade charts
+
+async def _send_trade_charts(message, result, mode, count):
+    """Renders overview / per-trade charts off the event loop and sends them as one album."""
+    try:
+        items = await asyncio.to_thread(build_backtest_charts, result, mode, count)
+    except Exception:
+        logging.exception("Backtest charts crashed")
+        await message.reply_text("❌ Could not render the trade charts (see `logs/errors.log`).", parse_mode="Markdown")
+        return
+    if not items:
+        await message.reply_text("📭 No trades to chart.", parse_mode="Markdown")
+        return
+
+    if len(items) >= 2:
+        media = [InputMediaPhoto(media=buf, caption=cap, parse_mode="Markdown") for buf, cap in items]
+        try:
+            await message.reply_media_group(media)
+            return
+        except TelegramError as e:
+            logging.warning(f"Album send failed ({e}); falling back to single photos")
+
+    for buf, cap in items:
+        buf.seek(0)
+        try:
+            await message.reply_photo(photo=buf, caption=cap, parse_mode="Markdown")
+        except TelegramError:
+            buf.seek(0)
+            try:
+                await message.reply_photo(photo=buf, caption=strip_md(cap))
+            except TelegramError as e:
+                logging.warning(f"Chart send failed: {e}")
 
 
 # ---------------------------------------------------------------- single strategy
@@ -198,12 +252,13 @@ async def _reply_schedule(message, result):
 # ---------------------------------------------------------------- command
 
 @command("backtest", "Replay Strategy Over History", icon="🧪", group="Testing & Utility",
-         usage="/backtest <days> [mode] [schedule|overrides]", order=1)
+         usage="/backtest <days> [mode] [schedule|overrides] [charts]", order=1)
 async def backtest_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     args = context.args
     days = 30
     mode = None
     schedule_mode = False
+    charts_req = None
     strat_key, overrides, display, window = None, {}, {}, None
 
     if args:
@@ -217,7 +272,12 @@ async def backtest_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         override_tokens = []
         for tok in remaining:
             low = tok.lower()
-            if "=" in tok:
+            if low == "charts" or low.startswith("charts="):
+                charts_req, cerr = _parse_charts(low)
+                if cerr:
+                    await update.message.reply_text(f"❌ {cerr}", parse_mode="Markdown")
+                    return
+            elif "=" in tok:
                 override_tokens.append(tok)
             elif low == "schedule":
                 schedule_mode = True
@@ -287,3 +347,6 @@ async def backtest_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await _reply_schedule(update.message, result)
     else:
         await _reply_single(update.message, result, display)
+
+    if charts_req and result.get("total_trades"):
+        await _send_trade_charts(update.message, result, *charts_req)
