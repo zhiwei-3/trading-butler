@@ -86,7 +86,7 @@
     "_legacy": {},
     "auto_trade_enabled": false,
     "trade_dry_run": true,
-    "max_open_trades": 5,
+    "max_open_trades": 3,
     "fixed_lot_size": 0.01,
     "magic_number": 770077,
     "max_slippage_points": 30,

@@ -3,16 +3,18 @@
 Pure with respect to the app: takes the dict returned by core.backtester (needs df_entry, trades,
 broker_offset_s, entry_tf)."""
 
+import io
 import math
 import random
 import logging
 
 import numpy as np
 import pandas as pd
+import matplotlib.pyplot as plt
 from matplotlib.lines import Line2D
 
 from config import TF_LABELS
-from charts.theme import locked, C_SL, C_TP1, C_BE
+from charts.theme import locked, BG, GRID, FG, C_SL, C_TP1, C_BE
 from charts.primitives import new_fig, set_time_ticks, stamp, finish
 from charts.outcome import generate_outcome_chart
 
@@ -65,6 +67,95 @@ def _as_overlay(t, k, offset_s):
         "status": chart_status(t),
         "closed_at": None if t["outcome"] == "OPEN" else _utc(t["closed_at"], offset_s),
     }
+
+
+# ---------------------------------------------------------------- MAE / MFE
+
+def excursion_summary(trades):
+    """Headline numbers behind the MAE/MFE chart. None when there are no closed trades with excursions."""
+    closed = [t for t in trades if t["outcome"] != "OPEN" and t.get("mae_r") is not None]
+    if not closed:
+        return None
+    wins = [t for t in closed if t["outcome"] in ("HIT_TP1", "HIT_TP2")]
+    losses = [t for t in closed if t["outcome"] == "HIT_SL"]
+
+    def pct(vals, q):
+        return float(np.percentile(vals, q)) if vals else None
+
+    return {
+        "n": len(closed), "wins": len(wins), "losses": len(losses),
+        "win_mae_med": pct([t["mae_r"] for t in wins], 50),
+        "win_mae_p90": pct([t["mae_r"] for t in wins], 90),
+        "loss_mfe_med": pct([t["mfe_r"] for t in losses], 50),
+        "loss_reached_1r": sum(1 for t in losses if t["mfe_r"] >= 1.0),
+    }
+
+
+def _excursion_caption(s):
+    if not s:
+        return "📐 *MAE / MFE*"
+    lines = ["📐 *MAE / MFE* (R multiples)"]
+    if s["win_mae_med"] is not None:
+        lines.append(f"• Winners dipped a median `{s['win_mae_med']:.2f}R` "
+                     f"(90% within `{s['win_mae_p90']:.2f}R`) before working")
+    if s["losses"]:
+        lines.append(f"• `{s['loss_reached_1r']}/{s['losses']}` losers reached ≥ `1R` in profit first "
+                     f"(median peak `{s['loss_mfe_med']:.2f}R`)")
+    return "\n".join(lines)
+
+
+@locked
+def generate_excursion_chart(trades, title="MAE / MFE"):
+    """Two scatter panels: MAE vs final R (is the stop too tight/wide?) and MFE vs final R (are targets/BE sensible?)."""
+    closed = [t for t in trades if t["outcome"] != "OPEN" and t.get("mae_r") is not None]
+    if len(closed) < 3:
+        return None
+
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(11, 5), facecolor=BG)
+    for ax in (ax1, ax2):
+        ax.set_facecolor(BG)
+        ax.grid(True, color=GRID, linewidth=0.6, alpha=0.8)
+        ax.tick_params(colors=FG, labelsize=8)
+        for spine in ax.spines.values():
+            spine.set_color("#333333")
+        ax.axhline(0, color="#666666", linewidth=0.8, linestyle="--", zorder=2)
+
+    cols = [_color(t) for t in closed]
+    res = [t["r_multiple"] for t in closed]
+    ax1.scatter([t["mae_r"] for t in closed], res, c=cols, s=22, alpha=0.85, edgecolors="none", zorder=4)
+    ax2.scatter([t["mfe_r"] for t in closed], res, c=cols, s=22, alpha=0.85, edgecolors="none", zorder=4)
+
+    s = excursion_summary(trades)
+    ax1.axvline(1.0, color=C_SL, linestyle=":", linewidth=0.9, label="1R (stop)", zorder=3)
+    if s and s["win_mae_p90"] is not None:
+        ax1.axvline(s["win_mae_p90"], color=C_BE, linestyle="--", linewidth=1.1, zorder=3,
+                    label=f"Winners' 90th pct MAE {s['win_mae_p90']:.2f}R")
+    ax2.axvline(1.0, color=C_TP1, linestyle=":", linewidth=0.9, label="1R in profit", zorder=3)
+
+    def h(color, label):
+        return Line2D([0], [0], marker="o", color="none", markerfacecolor=color,
+                      markeredgecolor="white", markersize=7, label=label)
+    dots = [h(C_TP1, "Win"), h(C_BE, "Runner BE"), h(C_SL, "Stop loss")]
+    for ax in (ax1, ax2):
+        lines, _ = ax.get_legend_handles_labels()
+        ax.legend(handles=lines + dots, facecolor="#1e1e1e", edgecolor="#333333",
+                  labelcolor="white", loc="upper left", fontsize=7.5)
+
+    ax1.set_title("MAE vs result — how far trades went against you", color=FG, fontsize=10, loc="left")
+    ax2.set_title("MFE vs result — how far trades went in your favor", color=FG, fontsize=10, loc="left")
+    ax1.set_xlabel("Max adverse excursion (R)", color=FG, fontsize=8)
+    ax2.set_xlabel("Max favorable excursion (R)", color=FG, fontsize=8)
+    for ax in (ax1, ax2):
+        ax.set_ylabel("Final result (R)", color=FG, fontsize=8)
+        ax.set_xlim(left=-0.05)
+
+    fig.suptitle(title, color="white", fontsize=12, fontweight="bold")
+    fig.tight_layout(rect=(0, 0, 1, 0.95))
+    buf = io.BytesIO()
+    fig.savefig(buf, format="png", dpi=150, facecolor=fig.get_facecolor())
+    plt.close(fig)
+    buf.seek(0)
+    return buf
 
 
 # ---------------------------------------------------------------- one trade
@@ -178,7 +269,7 @@ def _caption(k, t, off):
 def build_backtest_charts(result, mode="mix", n=3, max_total=10):
     """
     BLOCKING. Returns [(BytesIO, caption)] for a backtest/schedule-replay result.
-    mode: mix (overview + n worst + n best) | overview | worst | best | losers | wins | first | random.
+    mode: mix (overview + MAE/MFE + n worst + n best) | overview | mae | worst | best | losers | wins | first | random.
     Telegram albums hold 10 items, hence max_total.
     """
     trades, df = result.get("trades") or [], result.get("df_entry")
@@ -188,6 +279,7 @@ def build_backtest_charts(result, mode="mix", n=3, max_total=10):
     entry_tf = result.get("entry_tf")
     tf = TF_LABELS.get(entry_tf, entry_tf or "?")
     symbol = result.get("symbol", "XAUUSD")
+    label = result.get("strategy", "")
     times = df["time"].values
     items = []
 
@@ -196,7 +288,6 @@ def build_backtest_charts(result, mode="mix", n=3, max_total=10):
         wins = sum(1 for t in closed if t["outcome"] in ("HIT_TP1", "HIT_TP2"))
         losses = sum(1 for t in closed if t["outcome"] == "HIT_SL")
         net = round(sum(t["r_multiple"] for t in closed), 2)
-        label = result.get("strategy", "")
         wins_ = _overview_windows(trades, times)
         for j, (lo, hi) in enumerate(wins_, 1):
             part = f" ({j}/{len(wins_)})" if len(wins_) > 1 else ""
@@ -209,6 +300,15 @@ def build_backtest_charts(result, mode="mix", n=3, max_total=10):
             if buf:
                 items.append((buf, f"🗺️ *Backtest overview*{part} — `{len(trades)}` trades, "
                                    f"`{wins}W/{losses}L`, net `{net:+.2f}R`"))
+
+    if mode in ("mix", "mae"):
+        try:
+            buf = generate_excursion_chart(trades, f"{symbol} · {label} · {tf} — MAE / MFE")
+        except Exception:
+            logging.exception("Backtest MAE/MFE chart failed")
+            buf = None
+        if buf:
+            items.append((buf, _excursion_caption(excursion_summary(trades))))
 
     for k in _select(trades, mode, n)[:max(0, max_total - len(items))]:
         t = trades[k]

@@ -39,56 +39,69 @@ def _advance_cursor(times_arr, cursor, ts):
 
 
 def _simulate_trade(df_entry, entry_idx, trade, spread_price=0.0, max_bars_forward=MAX_BARS_FORWARD, dual=True):
+    """Returns (outcome, close_time, mae_r, mfe_r).
+    mae_r / mfe_r = max adverse / favorable excursion from entry up to the exit bar, in multiples of the
+    ORIGINAL stop distance (1.0 = a full SL's worth)."""
     direction = trade["direction"]
+    entry = trade["entry"]
     sl, tp1, tp2 = trade["sl_price"], trade["tp1_price"], trade["tp2_price"]
+    risk = abs(entry - sl)
     end_idx = min(entry_idx + max_bars_forward, len(df_entry) - 1)
     hit_tp1 = False
+    mae = mfe = 0.0
 
     highs = df_entry['high'].values
     lows = df_entry['low'].values
     times = df_entry['time'].values
+
+    def done(outcome, i):
+        if risk > 0:
+            return outcome, times[i], round(mae / risk, 2), round(mfe / risk, 2)
+        return outcome, times[i], 0.0, 0.0
 
     for i in range(entry_idx + 1, end_idx + 1):
         high, low = highs[i], lows[i]
 
         if direction == "BUY":
             sim_low, sim_high = low - spread_price, high - spread_price
+            mae, mfe = max(mae, entry - sim_low), max(mfe, sim_high - entry)
             if not hit_tp1:
                 if sim_low <= sl:
-                    return "HIT_SL", times[i]
+                    return done("HIT_SL", i)
                 if sim_high >= tp1:
                     if not dual:
-                        return "HIT_TP1", times[i]      # single leg: fully closed at TP1
+                        return done("HIT_TP1", i)      # single leg: fully closed at TP1
                     hit_tp1 = True
-                    sl = trade["entry"]
+                    sl = entry
                     if sim_high >= tp2:
-                        return "HIT_TP2", times[i]
+                        return done("HIT_TP2", i)
                     continue
             else:
                 if sim_low <= sl:
-                    return "HIT_TP1", times[i]
+                    return done("HIT_TP1", i)
                 if sim_high >= tp2:
-                    return "HIT_TP2", times[i]
+                    return done("HIT_TP2", i)
         else:
             sim_low, sim_high = low + spread_price, high + spread_price
+            mae, mfe = max(mae, sim_high - entry), max(mfe, entry - sim_low)
             if not hit_tp1:
                 if sim_high >= sl:
-                    return "HIT_SL", times[i]
+                    return done("HIT_SL", i)
                 if sim_low <= tp1:
                     if not dual:
-                        return "HIT_TP1", times[i]      # single leg: fully closed at TP1
+                        return done("HIT_TP1", i)      # single leg: fully closed at TP1
                     hit_tp1 = True
-                    sl = trade["entry"]
+                    sl = entry
                     if sim_low <= tp2:
-                        return "HIT_TP2", times[i]
+                        return done("HIT_TP2", i)
                     continue
             else:
                 if sim_high >= sl:
-                    return "HIT_TP1", times[i]
+                    return done("HIT_TP1", i)
                 if sim_low <= tp2:
-                    return "HIT_TP2", times[i]
+                    return done("HIT_TP2", i)
 
-    return ("HIT_TP1" if hit_tp1 else "OPEN"), times[end_idx]
+    return done("HIT_TP1" if hit_tp1 else "OPEN", end_idx)
 
 
 def _prepare_history(symbol, days, timeframe_mode):
@@ -377,7 +390,7 @@ def _replay(prepared, strategies, entries, symbol, days, spread_pips, progress_c
 
         for r, wid, trade, values in winners:
             is_dual = r["strat"].is_dual(trade["score"], r["p"])
-            outcome, close_time = _simulate_trade(df_entry, i, trade, spread_price=spread_price, dual=is_dual)
+            outcome, close_time, mae_r, mfe_r = _simulate_trade(df_entry, i, trade, spread_price=spread_price, dual=is_dual)
             open_trades.append({"close": close_time, "owner": r["key"]})
             peak_open = max(peak_open, len(open_trades))
             if outcome == "HIT_SL" and cd_mins > 0:
@@ -405,6 +418,7 @@ def _replay(prepared, strategies, entries, symbol, days, spread_pips, progress_c
                 "closed_at": close_time,
                 # chart data
                 "dual": is_dual, "entry_idx": i,
+                "mae_r": mae_r, "mfe_r": mfe_r,
                 "near_zone": values.get("near_zone"), "order_block": values.get("order_block"),
             })
 

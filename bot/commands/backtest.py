@@ -16,7 +16,7 @@ from ._common import admin_only
 
 _STRAT_KEYS = ("strategy", "strat")
 _WINDOW_KEYS = ("window", "win")
-_CHART_MODES = ("mix", "overview", "worst", "best", "losers", "wins", "first", "random")
+_CHART_MODES = ("mix", "overview", "mae", "worst", "best", "losers", "wins", "first", "random")
 
 _USAGE = (
     "⚠️ **Usage:** `/backtest <days> [mode] [overrides...] [charts]` · `/backtest <days> [mode] schedule [charts]`\n\n"
@@ -27,7 +27,7 @@ _USAGE = (
     "• `window=7-10,13-16` — entry windows in UTC hours (default: this strategy's schedule windows; `all` = 24h)\n"
     "• `<param>=<value>` — any parameter of that strategy (see `/set strategies`)\n\n"
     "**Trade charts:** `charts` or `charts=<mode>[:n]`\n"
-    "• modes: `mix` (overview + n worst + n best, default) · `overview` · `worst` · `best` · `losers` · `wins` · `first` · `random`\n"
+    "• modes: `mix` (overview + MAE/MFE + n worst + n best, default) · `overview` · `mae` · `worst` · `best` · `losers` · `wins` · `first` · `random`\n"
     "• `n` = trades per set, 1-8 (default 3)\n\n"
     "**Examples:** `/backtest 30 scalp rrr=2.0 sl=1.5` · `/backtest 14 charts=worst:5`"
 )
