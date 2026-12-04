@@ -4,13 +4,15 @@ from charts.timeutil import resolve_offset, series_epoch, candle_index
 from charts.primitives import (new_fig, draw_candles, fit_ylim, label_x_start, place_labels, hline, r_text,
                                set_time_ticks, stamp, entry_tf_label, first_touch, finish)
 from charts.overlays import draw_zone_box, draw_ob_box, overlay_trades, apply_legend
+from charts.markup import compute_markup, draw_markup
 
 
 @locked
 def generate_outcome_chart(df, entry_p, sl_p, tp1_p, tp2_p, outcome_status, symbol="XAUUSD",
                            direction=None, entry_time=None, exit_time=None, dual=True,
                            pre_bars=25, post_bars=8, trades=None, exclude_id=None,
-                           server_offset_s=None, near_zone=None, order_block=None, tf_label=None, min_bars=60):
+                           server_offset_s=None, near_zone=None, order_block=None, tf_label=None, min_bars=60,
+                           markup=None):
     """Post-trade chart with entry/exit markers, S/R zone box, and Order Block box."""
     if df is None or len(df) == 0:
         return None
@@ -131,6 +133,7 @@ def generate_outcome_chart(df, entry_p, sl_p, tp1_p, tp2_p, outcome_status, symb
 
     draw_zone_box(ax, near_zone, -1, ext_to, entry_p, labels)
     draw_ob_box(ax, order_block, -1, ext_to, entry_p, labels)
+    draw_markup(ax, compute_markup(df, start, end, markup), ext_to=ext_to)
 
     ax.set_xlim(-1, n + pad)
     set_time_ticks(ax, dfp, offset_s=offset_s)

@@ -6,13 +6,15 @@ from charts.timeutil import resolve_offset, series_epoch
 from charts.primitives import (new_fig, draw_candles, fit_ylim, label_x_start, place_labels,
                                set_time_ticks, stamp, entry_tf_label, finish)
 from charts.overlays import draw_zone_box, draw_ob_box, overlay_trades, apply_legend
+from charts.markup import compute_markup, draw_markup
 
 
 @locked
 def generate_chart_snapshot(df, title="XAUUSD Market Snapshot", bars=100, near_zone=None,
-                            order_block=None, macro_fvg=None, trades=None, server_offset_s=None, tf_label=None):
+                            order_block=None, macro_fvg=None, trades=None, server_offset_s=None, tf_label=None,
+                            markup=None):
     """Real-time candlestick snapshot with EMAs, current price, nearest S/R box, Order Block box, HTF FVG,
-    and overlays for all past trade entries/exits inside the candle window."""
+    SMC markup (BOS/CHoCH/swings/sweeps/FVG/EQ) and overlays for all past trade entries/exits inside the window."""
     if df is None or len(df) < min(bars, 20):
         return None
 
@@ -39,6 +41,7 @@ def generate_chart_snapshot(df, title="XAUUSD Market Snapshot", bars=100, near_z
     x_end = label_x_start(n, pad) - 0.5
     draw_zone_box(ax, near_zone, -1, x_end, close, labels)
     draw_ob_box(ax, order_block, -1, x_end, close, labels)
+    draw_markup(ax, compute_markup(df, len(df) - n, len(df) - 1, markup), ext_to=x_end)
 
     if macro_fvg and macro_fvg.get("fvg_top") is not None and macro_fvg.get("fvg_bottom") is not None:
         top, bot = macro_fvg["fvg_top"], macro_fvg["fvg_bottom"]

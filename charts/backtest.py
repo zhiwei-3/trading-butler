@@ -161,15 +161,15 @@ def generate_excursion_chart(trades, title="MAE / MFE"):
 # ---------------------------------------------------------------- one trade
 
 def generate_backtest_trade_chart(df, trades, k, symbol_label="XAUUSD", server_offset_s=0, tf_label=None,
-                                  pre_bars=40, post_bars=10):
-    """Outcome-style chart of trades[k]: entry/SL/TP lines, exit markers, S/R zone, order block,
+                                  pre_bars=40, post_bars=10, markup=None):
+    """Outcome-style chart of trades[k]: entry/SL/TP lines, exit markers, S/R zone, order block, SMC markup,
     plus the other backtest trades that fall inside the window."""
     t = trades[k]
     off = int(server_offset_s)
     times = df["time"].values
     e_idx = int(t["entry_idx"])
     c_idx = _bar_index(times, t["closed_at"])
-    lo = max(0, e_idx - 80)
+    lo = max(0, e_idx - 200)
     hi = min(len(df) - 1, c_idx + 20)
     dfp = df.iloc[lo:hi + 1]
 
@@ -182,7 +182,8 @@ def generate_backtest_trade_chart(df, trades, k, symbol_label="XAUUSD", server_o
         exit_time=None if is_open else _utc(t["closed_at"], off),
         dual=bool(t.get("dual")), pre_bars=pre_bars, post_bars=post_bars,
         trades=neighbours, exclude_id=k, server_offset_s=off,
-        near_zone=t.get("near_zone"), order_block=t.get("order_block"), tf_label=tf_label)
+        near_zone=t.get("near_zone"), order_block=t.get("order_block"), tf_label=tf_label,
+        markup=markup)
 
 
 # ---------------------------------------------------------------- overview

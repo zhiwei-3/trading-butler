@@ -6,13 +6,15 @@ from charts.timeutil import resolve_offset, series_epoch
 from charts.primitives import (new_fig, draw_candles, fit_ylim, label_x_start, place_labels, hline, r_text,
                                set_time_ticks, stamp, entry_tf_label, finish)
 from charts.overlays import draw_zone_box, draw_ob_box, overlay_trades, apply_legend
+from charts.markup import compute_markup, draw_markup
 
 
 @locked
 def generate_signal_chart(df, symbol, signal_type, entry, sl, tp1, tp2,
                           fvg=None, near_zone=None, order_block=None, bars=80, dual=True,
-                          trades=None, exclude_id=None, server_offset_s=None, tf_label=None):
-    """Alert chart with projected entry/SL/TP lines, shaded risk/reward zones, S/R box, Order Block box, and trade history."""
+                          trades=None, exclude_id=None, server_offset_s=None, tf_label=None, markup=None):
+    """Alert chart with projected entry/SL/TP lines, shaded risk/reward zones, S/R box, Order Block box,
+    SMC markup and trade history."""
     if df is None or len(df) < min(bars, 50):
         return None
 
@@ -66,6 +68,7 @@ def generate_signal_chart(df, symbol, signal_type, entry, sl, tp1, tp2,
 
     draw_zone_box(ax, near_zone, -1, x1, entry, labels)
     draw_ob_box(ax, order_block, -1, x1, entry, labels)
+    draw_markup(ax, compute_markup(df, len(df) - n, len(df) - 1, markup), ext_to=x1)
 
     drawn = overlay_trades(ax, dfp, candle_ts, trades, offset_s, exclude_id=exclude_id)
 

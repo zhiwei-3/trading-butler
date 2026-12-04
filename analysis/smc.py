@@ -281,3 +281,93 @@ def detect_ifvg_setup(df, direction, atr_val, lookback=100, left=2, right=2,
     inv_time = w["time"].iloc[res["inv_idx"]] if "time" in w.columns else res["inv_idx"]
     res["key"] = f"{direction}|{inv_time}|{res['zone_bottom']}|{res['zone_top']}"
     return res
+
+
+# ---------------------------------------------------------------- chart markup (BOS / CHoCH / swings / sweeps / EQ / FVG)
+
+def smc_markup(df, left=3, right=3, eq_tol_pct=0.0004, sweep_max_age=40, fvg_min_atr=0.25):
+    """
+    Everything the chart overlay draws, from ONE causal pass over `df` (all indices are positions in df).
+      events : {"kind": "BOS"|"CHOCH", "dir": "bull"|"bear", "level", "from_idx", "idx"}
+               close through the last unbroken swing; with the trend = BOS, against it = CHoCH
+      swings : {"idx", "price", "side": "high"|"low", "label": HH|LH|HL|LL|None}
+      sweeps : {"idx", "from_idx", "level", "price", "side"}   wick through a swing, close back inside
+      equal  : {"a", "b", "price", "side"}                     consecutive swings at (almost) the same price
+      fvgs   : {"type", "top", "bottom", "start_idx", "formed_idx", "filled_idx"|None}
+    """
+    out = {"events": [], "swings": [], "sweeps": [], "equal": [], "fvgs": []}
+    if df is None:
+        return out
+    n = len(df)
+    if n < left + right + 3:
+        return out
+    h, l, c = (df[k].to_numpy(float) for k in ("high", "low", "close"))
+
+    # ---- swings (confirmed `right` bars late) + structure breaks
+    last_hi = last_lo = None          # [idx, price, broken]
+    prev_hi = prev_lo = None
+    trend = 0                         # +1 up, -1 down, 0 unknown
+    sh, sl = [], []
+    for j in range(left + right, n):
+        i = j - right
+        if h[i] > h[i - left:i].max() and h[i] >= h[i + 1:j + 1].max():
+            label = None if prev_hi is None else ("HH" if h[i] > prev_hi else "LH")
+            prev_hi, last_hi = float(h[i]), [i, float(h[i]), False]
+            sh.append((i, float(h[i])))
+            out["swings"].append({"idx": i, "price": float(h[i]), "side": "high", "label": label})
+        if l[i] < l[i - left:i].min() and l[i] <= l[i + 1:j + 1].min():
+            label = None if prev_lo is None else ("HL" if l[i] > prev_lo else "LL")
+            prev_lo, last_lo = float(l[i]), [i, float(l[i]), False]
+            sl.append((i, float(l[i])))
+            out["swings"].append({"idx": i, "price": float(l[i]), "side": "low", "label": label})
+
+        if last_hi is not None and not last_hi[2] and c[j] > last_hi[1]:
+            out["events"].append({"kind": "CHOCH" if trend == -1 else "BOS", "dir": "bull",
+                                  "level": last_hi[1], "from_idx": last_hi[0], "idx": j})
+            last_hi[2], trend = True, 1
+        elif last_lo is not None and not last_lo[2] and c[j] < last_lo[1]:
+            out["events"].append({"kind": "CHOCH" if trend == 1 else "BOS", "dir": "bear",
+                                  "level": last_lo[1], "from_idx": last_lo[0], "idx": j})
+            last_lo[2], trend = True, -1
+
+    # ---- liquidity sweeps: first bar past a swing; a wick whose close is back inside = sweep, a close beyond = break
+    for side, pts in (("high", sh), ("low", sl)):
+        for i, level in pts:
+            for k in range(i + right + 1, min(n, i + right + 1 + sweep_max_age)):
+                if side == "high" and h[k] > level:
+                    if c[k] < level:
+                        out["sweeps"].append({"idx": k, "from_idx": i, "level": level,
+                                              "price": float(h[k]), "side": "high"})
+                    break
+                if side == "low" and l[k] < level:
+                    if c[k] > level:
+                        out["sweeps"].append({"idx": k, "from_idx": i, "level": level,
+                                              "price": float(l[k]), "side": "low"})
+                    break
+    out["sweeps"].sort(key=lambda s: s["idx"])
+
+    # ---- equal highs / lows
+    for side, pts in (("high", sh), ("low", sl)):
+        for (ia, pa), (ib, pb) in zip(pts, pts[1:]):
+            if abs(pa - pb) / pb <= eq_tol_pct:
+                out["equal"].append({"a": ia, "b": ib, "price": round((pa + pb) / 2, 2), "side": side})
+
+    # ---- fair value gaps, with the bar that filled them (None = still open)
+    atr = float("nan")
+    if "ATR" in df.columns:
+        atr = float(df["ATR"].iloc[-1])
+    if not np.isfinite(atr) or atr <= 0:
+        atr = float((h - l).mean())
+    min_gap = atr * fvg_min_atr
+    for k in range(2, n):
+        if l[k] - h[k - 2] > min_gap:
+            typ, top, bot = "bullish", float(l[k]), float(h[k - 2])
+            hit = np.nonzero(l[k + 1:] <= bot)[0]
+        elif l[k - 2] - h[k] > min_gap:
+            typ, top, bot = "bearish", float(l[k - 2]), float(h[k])
+            hit = np.nonzero(h[k + 1:] >= top)[0]
+        else:
+            continue
+        out["fvgs"].append({"type": typ, "top": top, "bottom": bot, "start_idx": k - 2, "formed_idx": k,
+                            "filled_idx": (k + 1 + int(hit[0])) if hit.size else None})
+    return out

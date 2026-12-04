@@ -127,6 +127,11 @@ SCHEMA = (
             "Mins After", "News Blockade", "m"),
     Setting("news_blockade_impacts", ["high"], choice_list("high", "medium", "low", "holiday"),
             ("news_impact", "news_level", "news_impacts"), "Impact Levels", "News Blockade"),
+
+    # ---- chart markup (SMC overlays on candle charts)
+    Setting("chart_markup", ["bos", "choch", "swings", "sweeps", "fvg", "eq"],
+            choice_list("bos", "choch", "swings", "sweeps", "fvg", "eq", "off"),
+            ("markup",), "SMC Markup", "Charts"),
 )
 
 # In-memory only: never saved, never settable.
