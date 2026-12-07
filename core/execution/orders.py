@@ -340,10 +340,13 @@ def close_all_managed(symbol=None):
 # ---------------------------------------------------------------- leg management
 
 def trail_leg_to_breakeven(ticket, entry_price):
+    """Moves the leg's SL to its REAL open price (the signal price is bid-based, so a BUY filled at the ask
+    would otherwise get a 'break-even' stop one spread below true break-even)."""
     pos = position_by_ticket(ticket)
     if pos is None:
         return True, "Leg already closed by the broker — nothing to trail."
-    res = modify_position_sltp(ticket, sl=float(entry_price), tp=pos.tp or None)
+    be = float(pos.price_open) if pos.price_open else float(entry_price)
+    res = modify_position_sltp(ticket, sl=be, tp=pos.tp or None)
     return res["ok"], f"SL → BE: {'✅' if res['ok'] else '⚠️'} {res['reason']}"
 
 

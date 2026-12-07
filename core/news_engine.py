@@ -1,4 +1,5 @@
 # news_engine.py
+import re
 import logging
 import asyncio
 import json
@@ -14,7 +15,7 @@ _CACHE_DURATION = timedelta(minutes=10)
 _ANNOUNCED_RESULTS = {}   # event_key -> added_at (UTC). Dict (not set) so it can be pruned by age.
 _RESULT_TTL = timedelta(days=8)
 _FAILED_COOLDOWN = timedelta(seconds=60)
-
+_CENTRAL_BANK_RE = re.compile(r"\bFOMC\b|FEDERAL FUNDS|\bFED (CHAIR|FUNDS)|INTEREST RATE|RATE (DECISION|STATEMENT)")
 
 def _fetch_via_curl(url):
     """Fallback fetcher using native system curl to bypass Python OpenSSL TLS blocks."""
@@ -158,7 +159,7 @@ def generate_xauusd_news_insight(event_title: str, forecast: str, previous: str,
         return "💡 *Strong job growth boosts Fed rate hike expectations (Bearish Gold).* "
 
     # 4. Central Bank Rates (FOMC, Federal Funds Rate)
-    elif any(k in title_upper for k in ["FOMC", "FED", "RATE"]):
+    elif _CENTRAL_BANK_RE.search(title_upper):
         return "⚡ **High Volatility Risk!** Rate hikes/hawkish stance = Bearish Gold 📉; Rate cuts/dovish stance = Bullish Gold 📈."
 
     return "💡 *High market volatility expected upon release.*"

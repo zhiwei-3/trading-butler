@@ -17,42 +17,6 @@ from utils.common import format_reasons
 from utils.logkit import trade_event
 
 
-def _eval_setup_forming(a):
-    """Global heads-up evaluator — runs for every strategy."""
-    if not ALERT_STATE.get("setup_forming_enabled", True):
-        return []
-
-    rsi_val, close_price = a["rsi_val"], a["close_price"]
-    buy_th = ALERT_STATE.get("rsi_buy_threshold", 30)
-    sell_th = ALERT_STATE.get("rsi_sell_threshold", 70)
-    margin = ALERT_STATE.get("watch_rsi_margin", 5)
-    trend_bullish, macro_bullish = a["trend_bullish"], a["macro_bullish"]
-
-    in_bullish_approach = (buy_th < rsi_val <= buy_th + margin)
-    in_bearish_approach = (sell_th - margin <= rsi_val < sell_th)
-    in_approach_zone = in_bullish_approach or in_bearish_approach
-
-    watch_found = []
-    if in_approach_zone:
-        valid_bullish_watch = in_bullish_approach and (trend_bullish or macro_bullish)
-        valid_bearish_watch = in_bearish_approach and (not trend_bullish or not macro_bullish)
-
-        if (valid_bullish_watch or valid_bearish_watch) and ALERT_STATE.get("last_watch_signal") is None:
-            ALERT_STATE["last_watch_signal"] = "FORMING"
-            direction_icon = "🟢 BULLISH" if valid_bullish_watch else "🔴 BEARISH"
-            watch_found.append(
-                f"👀 **{direction_icon} SETUP FORMING (EARLY HEADS-UP)** 👀\n\n"
-                f"• **Symbol:** `{a.get('symbol', 'XAUUSD')}` | **Price:** `${close_price}`\n"
-                f"• **Current RSI:** `{rsi_val}` (Approaching Zone: `{buy_th}` / `{sell_th}`)\n"
-                f"• **HTF Alignment:** Verified ✅\n"
-                f"💡 *Monitor charts for imminent breakout or rejection.*"
-            )
-    else:
-        ALERT_STATE["last_watch_signal"] = None
-
-    return watch_found
-
-
 def package_signal(a, direction, close_price, sl_price, tp1_price, tp2_price, base_msg, score=0, zone=None,
                    reasons=None, risk=None, dual=False, strategy=None):
     """Logs the signal, queues live execution (if armed and the slot is free), and renders the alert.

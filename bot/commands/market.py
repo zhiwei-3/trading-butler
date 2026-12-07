@@ -167,14 +167,6 @@ async def news_calendar_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
             lines.append(f"  {badge} `{dt_local.strftime('%H:%M')}` — {title}{extra}\n")
         lines.append("\n")
 
-    budget, out, used = 3900, [], 0
-    for line in lines:
-        if used + len(line) > budget:
-            out.append("... *(truncated — narrow with a day or impact filter)*")
-            break
-        out.append(line)
-        used += len(line)
-
     text = fit_lines(lines, note="... *(truncated — narrow with a day or impact filter)*", sep="")
     await update.message.reply_text(text, parse_mode="Markdown")
 
@@ -245,6 +237,7 @@ async def gold_snapshot(update: Update, context: ContextTypes.DEFAULT_TYPE):
         title=f"XAUUSD Real-Time Chart ({entry_lbl})",
         bars=100,
         near_zone=analysis.get("near_zone"),
+        order_block=analysis.get("order_block"),
         macro_fvg=analysis.get("macro_fvg"),
         trades=trades_db,
         server_offset_s=offset_s,

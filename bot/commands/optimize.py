@@ -10,7 +10,8 @@ from telegram.ext import ContextTypes
 from config import ALERT_STATE, TIMEFRAME_PRESETS, save_settings, apply_timeframe_mode
 from bot.registry import command, callback
 from bot.messaging import fit_lines
-from strategies import STRATEGIES, STRATEGY_PRESETS, get_params, plan_sweep, reset_runtime, gates_summary, get_runtime
+from strategies import (STRATEGIES, STRATEGY_PRESETS, get_params, plan_sweep, reset_runtime, gates_summary,
+                        get_runtime, default_strategy_key)
 from utils.schedule import parse_windows, parse_schedule, window_label
 from core.db import (
     get_sweep_run, get_latest_sweep_run, get_sweep_results,
@@ -154,15 +155,6 @@ async def _optimize_view(update: Update, args, chat_id):
     if not sort_key:
         lines.append(f"*(add a sort key to reorder: `{'`, `'.join(SORT_FIELDS)}` — e.g.* `/optimize view {run_id} avgr`*)*")
 
-    budget = 3900
-    final_lines, current_len = [], 0
-    for line in lines:
-        if current_len + len(line) + 1 > budget:
-            final_lines.append(f"\n... *(truncated — {len(rows)} results saved; ranks beyond this are still usable with* `/optimize apply {run_id} <rank>` *)*")
-            break
-        final_lines.append(line)
-        current_len += len(line) + 1
-
     text = fit_lines(lines, note=(f"\n... *(truncated — {len(rows)} results saved; ranks beyond this are still "
                                   f"usable with* `/optimize apply {run_id} <rank>` *)*"))
     await update.effective_message.reply_text(text, parse_mode="Markdown")
@@ -259,15 +251,6 @@ async def _optimize_history(update: Update, args, chat_id):
         lines.append(f"*(or* `/optimize {nav_prefix} all` *to list every sweep in one message)*")
         if not sort_key:
             lines.append(f"*(add a sort key to reorder: `{'`, `'.join(SORT_FIELDS)}` — e.g.* `/optimize history netr`*)*")
-
-    budget = 3900
-    final_lines, current_len = [], 0
-    for line in lines:
-        if current_len + len(line) + 1 > budget:
-            final_lines.append(f"\n... *(truncated — {total} total sweeps; use* `/optimize history <page>` *to page through)*")
-            break
-        final_lines.append(line)
-        current_len += len(line) + 1
 
     text = fit_lines(lines, note=(f"\n... *(truncated — {total} total sweeps; use* "
                                   f"`/optimize history <page>` *to page through)*"))
@@ -415,7 +398,7 @@ async def _optimize_run(update: Update, args, chat_id):
             axes.append(a)
     days = max(1, min(days, 180))
 
-    keys = list(STRATEGY_PRESETS) if sweep_all else [only_key or ALERT_STATE.get("active_strategy")]
+    keys = list(STRATEGY_PRESETS) if sweep_all else [only_key or default_strategy_key()]
     if not sweep_all and keys[0] not in STRATEGY_PRESETS:
         await update.message.reply_text(
             "⚠️ **No active strategy.** Pick one with `/strategy`, pass `strategy=<key>`, "
@@ -570,15 +553,6 @@ async def _optimize_run(update: Update, args, chat_id):
         "\n⚠️ *Backtested on historical bars with synthetic spread. Sweeping multiple dimensions "
         "increases overfit risk — validate on out-of-sample data before live deployment.*"
     )
-    budget = 3800 - len(disclaimer) - 40
-    final_lines, current_len = [], 0
-    for line in lines:
-        if current_len + len(line) + 1 > budget:
-            final_lines.append("\n... *(results truncated for length)*")
-            break
-        final_lines.append(line)
-        current_len += len(line) + 1
-    final_lines.append(disclaimer)
 
     body = fit_lines(lines, budget=3800 - len(disclaimer) - 40, note="\n... *(results truncated for length)*")
     await update.message.reply_text(body + "\n" + disclaimer, parse_mode="Markdown")

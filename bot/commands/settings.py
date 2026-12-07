@@ -6,6 +6,7 @@ from config import (ALERT_STATE, TIMEFRAME_PRESETS, save_settings, apply_timefra
 from strategies import (STRATEGY_PRESETS, STRATEGIES, reset_runtime, resolve_param,
                         params_overview, Params, get_params, gates_summary)
 from bot.registry import command
+from bot.messaging import reply_md
 from utils.schedule import parse_schedule
 
 
@@ -79,7 +80,8 @@ async def set_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     args = context.args or []
 
     if args and args[0].lower() in ("strategies", "params"):
-        await update.message.reply_text(params_overview(), parse_mode="Markdown")
+        for chunk in params_overview():
+            await reply_md(update.message, chunk)
         return
 
     if len(args) == 1:
@@ -91,10 +93,11 @@ async def set_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
 
     if len(args) < 2:
-        await update.message.reply_text(_overview(), parse_mode="Markdown")
+        await reply_md(update.message, _overview())
         active = ALERT_STATE.get("active_strategy")
         if active in STRATEGY_PRESETS:
-            await update.message.reply_text(params_overview(active), parse_mode="Markdown")
+            for chunk in params_overview(active):
+                await reply_md(update.message, chunk)
         return
 
     key = args[0].lower().strip()

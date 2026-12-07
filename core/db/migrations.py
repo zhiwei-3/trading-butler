@@ -133,22 +133,7 @@ def _v2_status_indexes(conn):
     conn.execute("CREATE INDEX IF NOT EXISTS idx_signals_created ON signals(created_at)")
 
 
-MIGRATIONS = (
-    (1, "baseline schema", _v1_baseline),
-    (2, "status/created_at indexes", _v2_status_indexes),
-)
-
-
-def _check_sequence(migrations):
-    versions = [v for v, _name, _fn in migrations]
-    if versions != list(range(1, len(versions) + 1)):
-        raise ValueError(f"migration versions must be 1..N with no gaps or reordering, got {versions}")
-
-
-_check_sequence(MIGRATIONS)
-
-
-# ----------------------------------------------------------------
+# ---------------------------------------------------------------- v3: which strategy produced a signal
 
 def _v3_signal_strategy(conn):
     """Which strategy produced each signal (per-strategy stats/cooldowns once several run on a schedule)."""
@@ -156,14 +141,7 @@ def _v3_signal_strategy(conn):
     conn.execute("CREATE INDEX IF NOT EXISTS idx_signals_strategy ON signals(strategy)")
 
 
-MIGRATIONS = (
-    (1, "baseline schema", _v1_baseline),
-    (2, "status/created_at indexes", _v2_status_indexes),
-    (3, "signal strategy column", _v3_signal_strategy),
-)
-
-
-# ----------------------------------------------------------------
+# ---------------------------------------------------------------- v4: sweep window
 
 def _v4_sweep_window(conn):
     """Entry window a sweep ran on ('7-10,13-16', 'all' or 'schedule'), so /optimize apply can warn on a mismatch."""
@@ -176,6 +154,15 @@ MIGRATIONS = (
     (3, "signal strategy column", _v3_signal_strategy),
     (4, "sweep window column", _v4_sweep_window),
 )
+
+
+def _check_sequence(migrations):
+    versions = [v for v, _name, _fn in migrations]
+    if versions != list(range(1, len(versions) + 1)):
+        raise ValueError(f"migration versions must be 1..N with no gaps or reordering, got {versions}")
+
+
+_check_sequence(MIGRATIONS)
 
 
 # ---------------------------------------------------------------- runner

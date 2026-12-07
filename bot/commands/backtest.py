@@ -7,7 +7,7 @@ from telegram.ext import ContextTypes
 from config import ALERT_STATE, TIMEFRAME_PRESETS
 from bot.registry import command, callback
 from bot.messaging import strip_md
-from strategies import STRATEGIES, STRATEGY_PRESETS, find_param, get_params, Params, gates_summary
+from strategies import STRATEGIES, STRATEGY_PRESETS, find_param, get_params, Params, gates_summary, default_strategy_key
 from utils.schedule import parse_windows
 from core.mt5 import get_gold_symbol
 from core.backtester import run_backtest, run_backtest_schedule
@@ -61,7 +61,7 @@ def _parse_backtest_overrides(tokens):
         k, v = tok.split("=", 1)
         pairs.append((k.strip().lower(), v.strip()))
 
-    strat_key, window = ALERT_STATE.get("active_strategy"), None
+    strat_key, window = default_strategy_key(), None
     for k, v in pairs:
         if k in _STRAT_KEYS:
             if v.lower() not in STRATEGY_PRESETS:

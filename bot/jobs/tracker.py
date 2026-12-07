@@ -167,8 +167,8 @@ async def signal_outcome_tracker_job(context: ContextTypes.DEFAULT_TYPE):
         updates.append((sig, tr.new_status, tr.message, extra_note))
 
     await asyncio.to_thread(update_signal_statuses, status_writes)
-    for sid in be_done:
-        mark_leg2_be_moved(sid)
+    for sid in set(be_done):
+        await asyncio.to_thread(mark_leg2_be_moved, sid)
 
     if not updates:
         return

@@ -11,7 +11,7 @@ from datetime import datetime, timezone, timedelta
 from config import ALERT_STATE, TIMEFRAME_PRESETS, TF_MINUTES
 from core.mt5 import mt5, fetch_history, get_broker_utc_offset_seconds
 from analysis import add_indicators, compute, View, default_config
-from strategies import get_strategy, get_params, STRATEGIES, Params, BacktestData
+from strategies import get_strategy, get_params, STRATEGIES, Params, BacktestData, default_strategy_key
 from utils.schedule import parse_schedule, parse_windows, in_window, window_label
 
 MIN_WARMUP_BARS = 210
@@ -496,7 +496,7 @@ def _replay(prepared, strategies, entries, symbol, days, spread_pips, progress_c
 def run_backtest(symbol, days=30, timeframe_mode=None, spread_pips=2.0, progress_callback=None,
                  strategy_name=None, param_overrides=None, window=None, _prepared=None):
     """ONE strategy over its own entry windows (override > live schedule > unrestricted)."""
-    strat = get_strategy(strategy_name or ALERT_STATE.get("active_strategy"))
+    strat = get_strategy(strategy_name or default_strategy_key())
     if strat is None:
         return {"error": "No strategy selected or installed — add a package to `strategies/` and pick it with `/strategy`."}
 

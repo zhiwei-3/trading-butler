@@ -1,5 +1,5 @@
 {
-    "scanner_enabled": false,
+    "scanner_enabled": true,
     "timeframe_mode": "scalp",
     "active_strategy": "none",
     "strategy_schedule": "rsi_reversion:4-24 trend_breakout:13-17 vol_compression:1-12",

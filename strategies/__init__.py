@@ -23,7 +23,7 @@ from config import ALERT_STATE, TF_MINUTES
 from .base import Strategy, Param, Needs, Params, MarketData, BacktestData
 
 __all__ = [
-    "STRATEGIES", "STRATEGY_PRESETS", "get_strategy", "active_strategies", "get_params", "sizing_summary", "gates_summary", "get_runtime",
+    "STRATEGIES", "STRATEGY_PRESETS", "get_strategy", "active_strategies", "get_params", "sizing_summary", "gates_summary", "get_runtime", "default_strategy_key",
     "reset_runtime", "resolve_param", "find_param", "plan_sweep", "params_overview",
     "Strategy", "Param", "Needs", "Params", "MarketData", "BacktestData",
 ]
@@ -169,6 +169,20 @@ def reset_runtime():
     _RUNTIME.clear()
 
 
+def default_strategy_key():
+    """Strategy to use when none is named: the active one, else the first installed one in the schedule."""
+    key = ALERT_STATE.get("active_strategy")
+    if get_strategy(key) is not None:
+        return key
+    try:
+        for k, _a, _b in parse_schedule(ALERT_STATE.get("strategy_schedule", "off")):
+            if k in STRATEGIES:
+                return k
+    except ValueError:
+        pass
+    return key
+
+
 # ---------------------------------------------------------------- param lookup
 
 def _match(strat, token):
@@ -262,21 +276,31 @@ def _grid_size(chosen, k):
     return n
 
 
-def params_overview(only=None):
-    """Telegram-Markdown listing of strategy parameters (used by /set)."""
+def params_overview(only=None, budget=3800):
+    """Telegram-Markdown listing of strategy parameters (used by /set), as a LIST of messages that each fit
+    Telegram's limit. Splits only between lines, so a Markdown span is never cut in half."""
     if not STRATEGIES:
-        return "📭 No strategies installed."
-    out = ["🧩 **STRATEGY PARAMETERS**\n"]
+        return ["📭 No strategies installed."]
+    lines = ["🧩 **STRATEGY PARAMETERS**\n"]
     for key, strat in STRATEGIES.items():
         if only and key != only:
             continue
-        out.append(f"`{key}` — {strat.label.replace('_', ' ')}")
+        lines.append(f"`{key}` — {strat.label.replace('_', ' ')}")
         vals = ALERT_STATE.get("strategy_params", {}).get(key, {})
         if not strat.params:
-            out.append("  _(no parameters)_")
+            lines.append("  _(no parameters)_")
         for prm in strat.params:
             tag = " 🔁" if prm.sweep else ""
-            out.append(f"• `{key}.{prm.key}` = `{vals.get(prm.key, prm.default)}`{tag} — {prm.help.replace('_', ' ')}")
-        out.append("")
-    out.append("🔁 = sweepable in `/optimize`\n**Usage:** `/set <strategy>.<param> <value>`")
-    return "\n".join(out)[:3900]
+            lines.append(f"• `{key}.{prm.key}` = `{vals.get(prm.key, prm.default)}`{tag} — {prm.help.replace('_', ' ')}")
+        lines.append("")
+    lines.append("🔁 = sweepable in `/optimize`\n**Usage:** `/set <strategy>.<param> <value>`")
+
+    out, cur, used = [], [], 0
+    for line in lines:
+        if cur and used + len(line) + 1 > budget:
+            out.append("\n".join(cur))
+            cur, used = [], 0
+        cur.append(line)
+        used += len(line) + 1
+    out.append("\n".join(cur))
+    return out
