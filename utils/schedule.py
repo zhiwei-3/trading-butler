@@ -42,6 +42,7 @@ def in_window(hour, start, end):
 
 def schedule_text(text):
     """Setting parser: validates and returns the normalised string ('off' when empty)."""
+    schedule_text.hint = "key:start-end UTC hours, e.g. rsi_reversion:4-24 trend_breakout:13-17 (or off)"
     return " ".join(f"{k}:{a:g}-{b:g}" for k, a, b in parse_schedule(text)) or "off"
 
 

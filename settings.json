@@ -4,7 +4,7 @@
     "active_strategy": "none",
     "strategy_schedule": "rsi_reversion:4-24 trend_breakout:13-17 vol_compression:1-12",
     "setup_forming_enabled": true,
-    "broker_utc_offset_hours": 2,
+    "broker_utc_offset_hours": -14,
     "heartbeat_enabled": false,
     "heartbeat_interval_hours": 1.0,
     "max_allowed_spread_pips": 10.0,
