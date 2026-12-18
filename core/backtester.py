@@ -549,12 +549,25 @@ def run_backtest_schedule(symbol, days=30, timeframe_mode=None, spread_pips=2.0,
     return res
 
 
-def run_backtest_sweep(symbol, days=30, timeframe_mode=None, plan=None, spread_pips=2.0, window=None, progress_callback=None):
-    """plan: [(strategy_key, {param_key: [values]})] from strategies.plan_sweep()."""
+def _window_label_text(window):
+    """'7-10, 13-16' style canonical text of a window override ('all' when unrestricted)."""
+    return ",".join(window_label(w) for w in parse_windows(window)) or "all"
+
+
+def run_backtest_sweep(symbol, days=30, timeframe_mode=None, plan=None, spread_pips=2.0, window=None,
+                       progress_callback=None, windows=None):
+    """plan: [(strategy_key, {param_key: [values]})] from strategies.plan_sweep().
+    window:  ONE entry-window override applied to every combo (or None = each strategy's schedule windows).
+    windows: list of window strings to SWEEP as an extra axis (each combo runs once per window).
+             Takes precedence over `window` when it has 2+ entries."""
     if not STRATEGIES:
         return {"error": "No strategies installed — add a package to `strategies/` first."}
 
-    combos = []
+    sweep_windows = [w for w in (windows or [])]
+    sweeping_windows = len(sweep_windows) > 1
+    win_list = sweep_windows if sweeping_windows else [window]
+
+    param_combos = []
     for skey, axes in (plan or []):
         strat = STRATEGIES.get(skey)
         if strat is None:
@@ -564,20 +577,22 @@ def run_backtest_sweep(symbol, days=30, timeframe_mode=None, plan=None, spread_p
         for vals in itertools.product(*(axes[n] for n in names)):
             over = dict(zip(names, vals))
             if strat.valid_params(Params({**base, **over})):
-                combos.append((skey, over))
+                param_combos.append((skey, over))
+
+    combos = [(skey, over, w) for skey, over in param_combos for w in win_list]
 
     if not combos:
         return {"error": "The sweep grid is empty (every combination was invalid)."}
     if len(combos) > MAX_SWEEP_COMBOS:
         return {"error": f"Sweep would run {len(combos)} backtests (cap is {MAX_SWEEP_COMBOS}). "
-                          f"Sweep fewer dimensions at once."}
+                          f"Sweep fewer dimensions or windows at once."}
 
     prepared = _prepare_history(symbol, days, timeframe_mode)
     if "error" in prepared:
         return {"error": prepared["error"]}
 
     results = []
-    for idx, (skey, over) in enumerate(combos):
+    for idx, (skey, over, w) in enumerate(combos):
         if progress_callback:
             try:
                 progress_callback(int(idx / len(combos) * 100))
@@ -585,8 +600,9 @@ def run_backtest_sweep(symbol, days=30, timeframe_mode=None, plan=None, spread_p
                 pass
 
         res = run_backtest(symbol, days=days, timeframe_mode=timeframe_mode, spread_pips=spread_pips,
-                           strategy_name=skey, param_overrides=over, window=window, _prepared=prepared)
-        row = {"strategy": skey, "params": {**get_params(skey), **over}}
+                           strategy_name=skey, param_overrides=over, window=w, _prepared=prepared)
+        row = {"strategy": skey, "params": {**get_params(skey), **over},
+               "window_text": _window_label_text(w) if sweeping_windows else None}
         if "error" in res:
             row["error"] = res["error"]
         else:
@@ -610,6 +626,8 @@ def run_backtest_sweep(symbol, days=30, timeframe_mode=None, plan=None, spread_p
         for k in axes:
             if k not in axes_swept:
                 axes_swept.append(k)
+    if sweeping_windows:
+        axes_swept.append("window")
 
     return {
         "symbol": symbol, "mode": timeframe_mode, "days": days, "grid": results,

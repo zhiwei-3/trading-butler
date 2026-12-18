@@ -19,7 +19,7 @@ from core.db import (
     log_sweep_run,
 )
 from core.mt5 import get_gold_symbol
-from core.backtester import run_backtest_sweep, resolve_windows, MIN_SWEEP_SAMPLE
+from core.backtester import run_backtest_sweep, resolve_windows, MIN_SWEEP_SAMPLE, MAX_SWEEP_COMBOS
 from ._common import admin_only
 
 # Shared by /optimize view and /optimize history. "column" feeds the DB query
@@ -40,11 +40,36 @@ RANK_FLAGS = ("calmar", "avgr")
 _USAGE = (
     "**Usage:** `/optimize [days] [scalp|intraday|swing] [axes...] [strategy=<key>] [strategies] [window=7-10] [calmar|avgr]`\n"
     "• Axes are the active strategy's own sweepable params (🔁 in `/set strategies`), up to 3.\n"
-    "• `strategies` sweeps every installed strategy at once.\n\n"
+    "• `strategies` sweeps every installed strategy at once.\n"
+    "• `window=7-10|10-13|13-17` (or `window=sessions` / `blocks4`) sweeps the entry window as an axis; "
+    "add `none` to sweep ONLY windows.\n\n"
     "**Other subcommands:**\n"
     "• `/optimize history [n]` — past sweeps for this chat\n"
     "• `/optimize apply <rank>` · `/optimize apply <run_id> <rank>` — promote a result"
 )
+
+
+# Shortcuts for `window=<preset>`: candidate windows (UTC hours) to sweep.
+WINDOW_PRESETS = {
+    "sessions": ["0-7", "7-13", "13-17", "17-21"],
+    "blocks4":  ["0-4", "4-8", "8-12", "12-16", "16-20", "20-24"],
+}
+
+
+def _parse_window_arg(arg):
+    """'7-10|13-16,18-20|all' or a preset name -> list of candidate window strings (deduped, order kept).
+    Raises ValueError on a bad candidate. One candidate = a plain override, 2+ = a swept axis."""
+    raw = WINDOW_PRESETS.get(arg.lower()) or [c for c in arg.split("|") if c.strip()]
+    if not raw:
+        raise ValueError("empty window list")
+    out = []
+    for cand in raw:
+        cand = cand.strip().lower()
+        parse_windows(cand)                       # raises ValueError
+        if cand not in out:
+            out.append(cand)
+    return out
+
 
 def _run_axes(run):
     """Axis names of a saved run (legacy rows fall back to their old swept_* flags)."""
@@ -72,9 +97,11 @@ def _format_sweep_rows(rows, min_sample, rank_mode, axes):
         parts = []
         if "strategies" in axes and g.get("strategy"):
             parts.append(f"`{g['strategy'].replace('_', ' ').title()}`")
+        if "window" in axes and g.get("window_text"):
+            parts.append(f"`window={g['window_text']}`")
         params = g.get("params") or {}
         for k in axes:
-            if k != "strategies" and k in params:
+            if k not in ("strategies", "window") and k in params:
                 parts.append(f"`{k}={params[k]}`")
         return " ".join(parts) if parts else "(single combination)"
 
@@ -148,7 +175,8 @@ async def _optimize_view(update: Update, args, chat_id):
     ]
 
     if run.get("window_text"):
-        lines.insert(1, f"🕒 **Entry window (UTC):** `{run['window_text']}`")
+        shown = "swept — see each result" if run["window_text"] == "swept" else run["window_text"]
+        lines.insert(1, f"🕒 **Entry window (UTC):** `{shown}`")
 
     lines.extend(_format_sweep_rows(rows, run["min_sample"], run["rank_mode"], axes))
     lines.append(f"\n💡 `/optimize apply {run_id} <rank>` to promote one of these.")
@@ -263,6 +291,24 @@ def _fmt_ws(ws):
     return ",".join(window_label(w) for w in ws) or "24h"
 
 
+def _schedule_with_window(skey, window_text):
+    """Current schedule with `skey`'s entries replaced by `window_text` (keeps priority order).
+    'all' -> skey:0-24. If skey wasn't in the schedule it is appended."""
+    entries = parse_schedule(ALERT_STATE.get("strategy_schedule", "off"))
+    new = [(skey, a, b) for a, b in parse_windows(window_text)] or [(skey, 0.0, 24.0)]
+    out, placed = [], False
+    for k, a, b in entries:
+        if k == skey:
+            if not placed:
+                out += new
+                placed = True
+            continue
+        out.append((k, a, b))
+    if not placed:
+        out += new
+    return " ".join(f"{k}:{a:g}-{b:g}" for k, a, b in out)
+
+
 async def _optimize_apply(update: Update, args, chat_id):
     apply_args = args[1:]
     if not apply_args or not all(a.isdigit() for a in apply_args) or len(apply_args) > 2:
@@ -305,8 +351,11 @@ async def _optimize_apply(update: Update, args, chat_id):
         return
 
     # Only the swept axes are written: every other param keeps its current (possibly retuned) value.
+    run_axes = set(_run_axes(run))
     known = {prm.key for prm in strat.params}
-    swept = (set(_run_axes(run)) - {"strategies"}) & known or known
+    swept = (run_axes - {"strategies", "window"}) & known
+    if not swept and "window" not in run_axes:
+        swept = known                      # legacy rows without axis info
     store = ALERT_STATE.setdefault("strategy_params", {}).setdefault(skey, {})
     changes = []
     for k, v in (row.get("params") or {}).items():
@@ -316,6 +365,19 @@ async def _optimize_apply(update: Update, args, chat_id):
 
     scheduled = {k for k, _, _ in parse_schedule(ALERT_STATE.get("strategy_schedule", "off"))}
     notes, strat_line, tf_note, tf_switched = [], "", "", False
+
+    # Swept entry window -> becomes this strategy's schedule window.
+    win_txt = row.get("window_text") if "window" in run_axes else None
+    if win_txt and (scheduled or win_txt != "all"):
+        old_sched = ALERT_STATE.get("strategy_schedule", "off")
+        new_sched = _schedule_with_window(skey, win_txt)
+        if new_sched != old_sched:
+            ALERT_STATE["strategy_schedule"] = new_sched
+            changes.append(f"• `schedule`: `{old_sched}` ➡️ `{new_sched}`")
+            if not scheduled:
+                notes.append("the schedule was off — it now contains only this strategy, so no other strategy "
+                             "will trade until you extend it with `/set schedule ...`.")
+        scheduled = {k for k, _, _ in parse_schedule(ALERT_STATE.get("strategy_schedule", "off"))}
 
     if scheduled:
         # The schedule decides who trades: leave active_strategy alone.
@@ -336,7 +398,7 @@ async def _optimize_apply(update: Update, args, chat_id):
             tf_note = f"\n• **Timeframe:** `{old_mode}` ➡️ `{sweep_mode}` *(matches the backtest this result came from)*"
 
     tested = run.get("window_text")
-    if tested and tested != "schedule":
+    if tested and tested not in ("schedule", "swept"):
         try:
             tested_ws = parse_windows(tested)
         except ValueError:
@@ -397,6 +459,8 @@ async def _optimize_run(update: Update, args, chat_id):
         else:
             axes.append(a)
     days = max(1, min(days, 180))
+    window_only = "none" in axes                      # `none` = sweep the windows only, no param axes
+    axes = [a for a in axes if a != "none"]
 
     keys = list(STRATEGY_PRESETS) if sweep_all else [only_key or default_strategy_key()]
     if not sweep_all and keys[0] not in STRATEGY_PRESETS:
@@ -405,14 +469,28 @@ async def _optimize_run(update: Update, args, chat_id):
             "or add the `strategies` flag.\n\n" + _USAGE, parse_mode="Markdown")
         return
 
+    win_list = []                                     # 2+ candidates -> the window is a swept axis
     if window_arg is not None:
         try:
-            parse_windows(window_arg)
+            cands = _parse_window_arg(window_arg)
         except ValueError as e:
             await update.message.reply_text(f"⚠️ Invalid window `{window_arg}` ({e}).\n\n{_USAGE}", parse_mode="Markdown")
             return
+        if len(cands) > 1:
+            win_list, window_arg = cands, None
+        else:
+            window_arg = cands[0]
 
-    plan, used_default, err = plan_sweep(keys, axes)
+    if window_only and not win_list:
+        await update.message.reply_text(
+            "⚠️ `none` only makes sense with a window sweep, e.g. `window=sessions none`.\n\n" + _USAGE,
+            parse_mode="Markdown")
+        return
+
+    if window_only:
+        plan, used_default, err = [(k, {}) for k in keys], False, None
+    else:
+        plan, used_default, err = plan_sweep(keys, axes, max_combos=MAX_SWEEP_COMBOS // max(1, len(win_list)))
     if err:
         await update.message.reply_text(f"⚠️ {err}\n\n{_USAGE}", parse_mode="Markdown")
         return
@@ -423,7 +501,8 @@ async def _optimize_run(update: Update, args, chat_id):
         return
 
     label = mode or ALERT_STATE.get('timeframe_mode', 'scalp')
-    flag_str = "" if used_default else f" `[{', '.join(axes)}]`"
+    shown_axes = axes + (["window"] if win_list else [])
+    flag_str = "" if (used_default and not win_list) else f" `[{', '.join(shown_axes)}]`"
     rank_str = " · calmar" if rank_mode == "calmar" else ""
     progress_msg = await update.message.reply_text(
         f"⏳ Running optimization sweep — `{days}d` on `{label.upper()}`{flag_str}{rank_str}... `0%`",
@@ -454,7 +533,7 @@ async def _optimize_run(update: Update, args, chat_id):
     try:
         result = await asyncio.to_thread(
             run_backtest_sweep, symbol, days, mode, plan=plan, progress_callback=progress_callback,
-            window=window_arg
+            window=window_arg, windows=win_list or None
         )
     except Exception as e:
         logging.exception("Optimization sweep crashed")
@@ -507,7 +586,9 @@ async def _optimize_run(update: Update, args, chat_id):
             f"window — saving the top `{len(saved_rows)}` anyway, flagged as low-sample.*"
         )
 
-    if window_arg is not None:
+    if win_list:
+        sweep_window = "swept"         # each saved result carries its own window
+    elif window_arg is not None:
         sweep_window = ",".join(window_label(w) for w in parse_windows(window_arg)) or "all"
     elif len(keys) == 1:
         sweep_window = ",".join(window_label(w) for w in resolve_windows(keys[0])[0]) or "all"
@@ -531,7 +612,9 @@ async def _optimize_run(update: Update, args, chat_id):
     lines.append(f"📌 **Base settings:** {base_txt} *(swept params override these)*")
     gates_txt = gates_summary(get_params(keys[0])) if len(keys) == 1 else "per strategy"
     lines.append(f"⚙️ **Hard Gates:** {gates_txt}")
-    if len(keys) == 1:
+    if win_list:
+        win_txt = "swept: " + " | ".join(f"`{w}`" for w in win_list)
+    elif len(keys) == 1:
         ws, src = resolve_windows(keys[0], window_arg)
         win_txt = (f"`{', '.join(f'{a:g}-{b:g}' for a, b in ws)}` ({src})" if ws else "`24h (unrestricted)`")
     else:

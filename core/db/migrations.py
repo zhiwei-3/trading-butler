@@ -148,11 +148,19 @@ def _v4_sweep_window(conn):
     _add_column(conn, "sweep_runs", "window_text", "TEXT")
 
 
+# ---------------------------------------------------------------- v5: per-result window
+
+def _v5_sweep_result_window(conn):
+    """Entry window each /optimize result ran on (set when the window itself was a swept axis)."""
+    _add_column(conn, "sweep_results", "window_text", "TEXT")
+
+
 MIGRATIONS = (
     (1, "baseline schema", _v1_baseline),
     (2, "status/created_at indexes", _v2_status_indexes),
     (3, "signal strategy column", _v3_signal_strategy),
     (4, "sweep window column", _v4_sweep_window),
+    (5, "sweep result window column", _v5_sweep_result_window),
 )
 
 

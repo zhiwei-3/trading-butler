@@ -13,7 +13,8 @@ _RANK_COLUMNS = ("net_r", "total_trades", "avg_r", "max_drawdown_r", "win_rate",
 def log_sweep_run(chat_id, symbol, timeframe_mode, days, rank_mode, axes, min_sample, elapsed_seconds, rows,
                   window_text=None):
     """Persists a completed /optimize sweep run. `axes` = swept axis names; each row carries
-    {"strategy", "params": {...}, metrics...}. window_text = the entry window the sweep ran on."""
+    {"strategy", "params": {...}, "window_text": str|None, metrics...}. window_text = the entry window the
+    sweep ran on ('swept' when the window itself was an axis)."""
     try:
         with get_db_connection() as conn:
             cursor = conn.cursor()
@@ -37,14 +38,14 @@ def log_sweep_run(chat_id, symbol, timeframe_mode, days, rank_mode, axes, min_sa
                     INSERT INTO sweep_results
                     (run_id, rank, strategy, min_rrr, min_confluence_score, sl_atr_mult,
                      rsi_buy, rsi_sell, total_trades, wins, losses, open_trades,
-                     win_rate, avg_r, net_r, max_drawdown_r, calmar, params_json)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     win_rate, avg_r, net_r, max_drawdown_r, calmar, params_json, window_text)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """, (
                     run_id, i, row.get("strategy"), p.get("min_rrr"), p.get("min_score"), p.get("sl_mult"),
                     p.get("rsi_buy"), p.get("rsi_sell"),
                     row.get("total_trades", 0), row.get("wins", 0), row.get("losses", 0), row.get("open", 0),
                     row.get("win_rate"), row.get("avg_r"), row.get("net_r"), row.get("max_drawdown_r"),
-                    row.get("calmar"), json.dumps(p),
+                    row.get("calmar"), json.dumps(p), row.get("window_text"),
                 ))
             conn.commit()
             return run_id
