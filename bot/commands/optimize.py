@@ -11,7 +11,7 @@ from config import ALERT_STATE, TIMEFRAME_PRESETS, save_settings, apply_timefram
 from bot.registry import command, callback
 from bot.messaging import fit_lines, reply_md
 from strategies import (STRATEGIES, STRATEGY_PRESETS, get_params, plan_sweep, reset_runtime, gates_summary,
-                        get_runtime, default_strategy_key)
+                        get_runtime, default_strategy_key, Params)
 from utils.schedule import parse_windows, parse_schedule, window_label
 from core.db import (
     get_sweep_run, get_latest_sweep_run, get_sweep_results,
@@ -90,7 +90,8 @@ def _resolve_sort_key(token):
 
 
 def _format_sweep_rows(rows, min_sample, rank_mode, axes):
-    """Shared renderer for a sweep's top rows — used by the just-finished run and by /optimize view."""
+    """Shared renderer for a sweep's top rows — used by the just-finished run and by /optimize view.
+    Shows the STORED rank (the one /optimize apply uses), even when the rows were re-sorted for display."""
     def sample_size(g):
         return (g.get("wins") or 0) + (g.get("losses") or 0)
 
@@ -108,10 +109,11 @@ def _format_sweep_rows(rows, min_sample, rank_mode, axes):
 
     lines = []
     for i, g in enumerate(rows, 1):
+        rank = g.get("rank") or i
         thin_flag = " ⚠️*low sample*" if sample_size(g) < min_sample else ""
         calmar_str = f" | Calmar `{round(g['calmar'], 2)}`" if rank_mode == "calmar" and g.get("calmar") is not None else ""
         lines.append(
-            f"`{i}.` {describe(g)}{thin_flag}\n"
+            f"`{rank}.` {describe(g)}{thin_flag}\n"
             f"    → Net `{g['net_r']}R` | WR `{g['win_rate']}%` "
             f"({g['wins']}W/{g['losses']}L) | Avg `{g['avg_r']}R` | DD `{g['max_drawdown_r']}R`{calmar_str}"
         )
@@ -372,14 +374,28 @@ async def _optimize_apply(update: Update, args, chat_id):
     if not swept and "window" not in run_axes:
         swept = known                      # legacy rows without axis info
     store = ALERT_STATE.setdefault("strategy_params", {}).setdefault(skey, {})
+
+    proposed = {k: v for k, v in (row.get("params") or {}).items() if k in swept}
+    # The sweep validated these values against the settings of THAT day; re-check against today's.
+    if not strat.valid_params(Params({**store, **proposed})):
+        await update.effective_message.reply_text(
+            f"❌ Result #{rank} conflicts with `{skey}`'s current settings (e.g. buy RSI must stay below sell RSI, "
+            f"TP2 above TP1) — nothing applied. Adjust the other value first (`/set {skey}`).",
+            parse_mode="Markdown")
+        return
+
     changes = []
-    for k, v in (row.get("params") or {}).items():
-        if k in swept and store.get(k) != v:
+    for k, v in proposed.items():
+        if store.get(k) != v:
             changes.append(f"• `{k}`: `{store.get(k)}` ➡️ `{v}`")
             store[k] = v
 
     scheduled = {k for k, _, _ in parse_schedule(ALERT_STATE.get("strategy_schedule", "off"))}
     notes, strat_line, tf_note, tf_switched = [], "", "", False
+
+    if (row.get("wins") or 0) + (row.get("losses") or 0) < (run.get("min_sample") or 0):
+        notes.append(f"low sample ({(row.get('wins') or 0) + (row.get('losses') or 0)} closed trades, "
+                     f"reliable starts at {run.get('min_sample')}) — treat this result as noise until validated.")
 
     # Swept entry window -> becomes this strategy's schedule window.
     win_txt = row.get("window_text") if "window" in run_axes else None

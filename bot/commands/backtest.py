@@ -6,7 +6,7 @@ from telegram.ext import ContextTypes
 
 from config import ALERT_STATE, TIMEFRAME_PRESETS
 from bot.registry import command, callback
-from bot.messaging import strip_md
+from bot.messaging import strip_md, reply_md, reply_photo_md
 from strategies import STRATEGIES, STRATEGY_PRESETS, find_param, get_params, Params, gates_summary, default_strategy_key
 from utils.schedule import parse_windows
 from core.mt5 import get_gold_symbol
@@ -106,13 +106,14 @@ def _window_text(result):
 
 
 async def _send_with_chart(message, text, chart_buf, chart_caption):
+    """Markdown with a plain-text fallback, so one stray '_' or '*' can't swallow the whole report."""
     if chart_buf and len(text) <= 1024:
-        await message.reply_photo(photo=chart_buf, caption=text, parse_mode="Markdown")
+        await reply_photo_md(message, chart_buf, text)
     elif chart_buf:
-        await message.reply_text(text, parse_mode="Markdown")
-        await message.reply_photo(photo=chart_buf, caption=chart_caption, parse_mode="Markdown")
+        await reply_md(message, text)
+        await reply_photo_md(message, chart_buf, chart_caption)
     else:
-        await message.reply_text(text, parse_mode="Markdown")
+        await reply_md(message, text)
 
 
 # ---------------------------------------------------------------- trade charts

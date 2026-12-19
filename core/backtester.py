@@ -200,8 +200,12 @@ def _replay(prepared, strategies, entries, symbol, days, spread_pips, progress_c
       strategies: {key: (Strategy, Params)}
       entries:    [(key, (start, end) | None)] in priority order - the shape of the live schedule
                   (None = unrestricted). Window membership is decided on the bar's CLOSE time, in UTC.
-      track_lost: also evaluate strategies while the slot is busy (on throwaway state copies) and tally the
+      track_lost: also evaluate strategies during an SL cooldown (on throwaway state copies) and tally the
                   signals they would have produced. Never changes the trade results.
+
+    Live parity for strategy memory (core.evaluator.evaluate_signals):
+      * SL cooldown  -> evaluate() is not called at all: memory is frozen.
+      * busy slot    -> evaluate() still runs, the signal merely becomes alert-only: memory (dedup/fired) advances.
     """
     mode, preset, start = prepared["mode"], prepared["preset"], prepared["start"]
     df_entry, df_trend, df_macro = prepared["df_entry"], prepared["df_trend"], prepared["df_macro"]
@@ -271,7 +275,7 @@ def _replay(prepared, strategies, entries, symbol, days, spread_pips, progress_c
     trades, factor_stats = [], {}
     lost = defaultdict(lambda: defaultdict(int))       # key -> {"hold:<owner>" | "cooldown": count}
     overridden = defaultdict(int)                      # key -> signals that lost the slot to a higher priority
-    probe = {}                                         # key -> throwaway state copy for the current blocked episode
+    probe = {}                                         # key -> throwaway state copy for the current cooldown episode
     open_trades = []                                   # [{"close", "owner"}] trades still running at the current bar
     cd_windows = []                                    # [(start, end)] SL cooldowns; one only starts when its trade closes
     peak_open = 0
@@ -318,10 +322,11 @@ def _replay(prepared, strategies, entries, symbol, days, spread_pips, progress_c
         cd_windows = [w for w in cd_windows if w[1] > ts]
         slot_full = len(open_trades) >= max_open
         in_cooldown = any(w[0] <= ts < w[1] for w in cd_windows)
-        blocked = slot_full or in_cooldown
-        if blocked and not track_lost:
+        blocked = slot_full or in_cooldown                         # no NEW trade may open on this bar
+        frozen = in_cooldown                                       # live: evaluate() is not even called
+        if frozen and not track_lost:
             continue
-        if not blocked and probe:
+        if not frozen and probe:
             probe.clear()
 
         rsi_val, close_price, atr_val = rsi_arr[i], close_arr[i], atr_arr[i]
@@ -342,11 +347,12 @@ def _replay(prepared, strategies, entries, symbol, days, spread_pips, progress_c
         prev_bear = bool(ema20_arr[i - 1] <= ema50_arr[i - 1]) if i > 0 else False
         prev_bull = bool(ema20_arr[i - 1] >= ema50_arr[i - 1]) if i > 0 else False
 
-        # ---- each active strategy builds its ctx (or skips the bar cheaply). While blocked it works on a
-        #      throwaway copy of its state, so measuring lost signals can never change the real run.
+        # ---- each active strategy builds its ctx (or skips the bar cheaply). During an SL cooldown it works on a
+        #      throwaway copy of its state (live doesn't evaluate then), so measuring lost signals can never
+        #      change the real run. In every other case it uses its REAL state, exactly like live.
         candidates = []
         for r, wid in active:
-            if blocked:
+            if frozen:
                 st = probe.get(r["key"])
                 if st is None:
                     st = probe[r["key"]] = copy.deepcopy(r["state"])
@@ -394,11 +400,12 @@ def _replay(prepared, strategies, entries, symbol, days, spread_pips, progress_c
             if trade is None:
                 continue
             if blocked:
-                if slot_full:
-                    holder = min(open_trades, key=lambda t: t["close"])["owner"]   # the trade that frees a slot first
-                    lost[r["key"]][f"hold:{holder}"] += 1
-                else:
-                    lost[r["key"]]["cooldown"] += 1
+                if track_lost:                            # live: alert-only; tallied for the schedule report
+                    if in_cooldown:
+                        lost[r["key"]]["cooldown"] += 1
+                    else:
+                        holder = min(open_trades, key=lambda t: t["close"])["owner"]   # the trade that frees a slot first
+                        lost[r["key"]][f"hold:{holder}"] += 1
             elif len(winners) < slots_free:
                 winners.append((r, wid, trade, values))
             else:
@@ -579,11 +586,13 @@ def run_backtest_sweep(symbol, days=30, timeframe_mode=None, plan=None, spread_p
     """plan: [(strategy_key, {param_key: [values]})] from strategies.plan_sweep().
     window:  ONE entry-window override applied to every combo (or None = each strategy's schedule windows).
     windows: list of window strings to SWEEP as an extra axis (each combo runs once per window).
-             Takes precedence over `window` when it has 2+ entries."""
+             2+ entries sweep the window; exactly 1 entry is treated as a plain `window` override."""
     if not STRATEGIES:
         return {"error": "No strategies installed — add a package to `strategies/` first."}
 
-    sweep_windows = [w for w in (windows or [])]
+    sweep_windows = list(windows or [])
+    if len(sweep_windows) == 1:
+        window, sweep_windows = sweep_windows[0], []
     sweeping_windows = len(sweep_windows) > 1
     win_list = sweep_windows if sweeping_windows else [window]
 
