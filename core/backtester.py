@@ -21,6 +21,9 @@ HTF_WINDOW = 200
 MIN_INDICATOR_BARS = 80
 MAX_SWEEP_COMBOS = 150
 MIN_SWEEP_SAMPLE = 5
+MAX_BACKTEST_DAYS = 365          # hard cap for /backtest and /optimize
+MAX_WARMUP_DAYS = 30             # indicator warm-up never needs more than this on top of the test range
+COVERAGE_TOLERANCE_DAYS = 5      # weekends/holidays: ignore gaps shorter than this
 
 
 def _min_warmup_days_for(timeframe, min_bars=MIN_INDICATOR_BARS):
@@ -116,7 +119,8 @@ def _prepare_history(symbol, days, timeframe_mode):
     end = datetime.now(timezone.utc) + offset
     start = end - timedelta(days=days)
     warmup_days = max(
-        10, days // 4,
+        10,
+        min(days // 4, MAX_WARMUP_DAYS),
         _min_warmup_days_for(preset["entry"]),
         _min_warmup_days_for(preset["trend"]),
         _min_warmup_days_for(preset["macro"]),
@@ -127,7 +131,20 @@ def _prepare_history(symbol, days, timeframe_mode):
     df_trend_raw = fetch_history(symbol, preset["trend"], warmup_start, end)
     df_macro_raw = fetch_history(symbol, preset["macro"], warmup_start, end)
     if df_entry_raw is None or df_trend_raw is None or df_macro_raw is None:
-        return {"error": "Insufficient MT5 historical data returned for the requested range/timeframe."}
+        return {"error": "Insufficient MT5 historical data returned for the requested range/timeframe. "
+                         "In MT5: Tools > Options > Charts > set 'Max bars in chart' to Unlimited, "
+                         "then open the symbol's chart on this timeframe and scroll left to download history."}
+
+    # Did MT5 really give us the whole range? (it silently returns whatever it has)
+    data_note = None
+    first_bar = pd.Timestamp(df_entry_raw["time"].iloc[0])
+    gap_days = (first_bar - pd.Timestamp(start)).days
+    if gap_days > COVERAGE_TOLERANCE_DAYS:
+        have_days = max(0, days - gap_days)
+        data_note = (f"⚠️ MT5 only has ~`{have_days}d` of `{preset['entry']}` history for this symbol "
+                     f"(requested `{days}d`). Results cover the shorter range.")
+        logging.warning(f"Backtest history short: wanted {days}d, entry data starts {first_bar} "
+                        f"(gap {gap_days}d).")
 
     df_entry = add_indicators(df_entry_raw, extras=True)      # same builder the live path uses
     df_trend = add_indicators(df_trend_raw)
@@ -139,7 +156,8 @@ def _prepare_history(symbol, days, timeframe_mode):
     return {"mode": mode, "preset": preset, "symbol": symbol, "start": start, "end": end,
             "df_entry": df_entry, "df_trend": df_trend, "df_macro": df_macro,
             "extra": {},     # lazily filled with the extra timeframes strategies declare in needs.extra
-            "memo": {}}      # shared across the runs of one sweep (BacktestData.memo)
+            "memo": {},      # shared across the runs of one sweep (BacktestData.memo)
+            "data_note": data_note}
 
 
 def _extra_frame(prepared, name):
@@ -515,7 +533,8 @@ def run_backtest(symbol, days=30, timeframe_mode=None, spread_pips=2.0, progress
                   progress_callback, track_lost=False)
     if "error" in res:
         return res
-    res.update(strategy=strat.key, params=dict(p), windows=windows, window_src=window_src)
+    res.update(strategy=strat.key, params=dict(p), windows=windows, window_src=window_src,
+               data_note=prepared.get("data_note"))
     return res
 
 
@@ -545,7 +564,8 @@ def run_backtest_schedule(symbol, days=30, timeframe_mode=None, spread_pips=2.0,
     res = _replay(prepared, strategies, entries, symbol, days, spread_pips, progress_callback, track_lost=True)
     if "error" in res:
         return res
-    res.update(strategy="schedule", schedule=ALERT_STATE.get("strategy_schedule", "off"), keys=list(strategies))
+    res.update(strategy="schedule", schedule=ALERT_STATE.get("strategy_schedule", "off"),
+               keys=list(strategies), data_note=prepared.get("data_note"))
     return res
 
 

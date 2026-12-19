@@ -10,7 +10,7 @@ from bot.messaging import strip_md
 from strategies import STRATEGIES, STRATEGY_PRESETS, find_param, get_params, Params, gates_summary, default_strategy_key
 from utils.schedule import parse_windows
 from core.mt5 import get_gold_symbol
-from core.backtester import run_backtest, run_backtest_schedule
+from core.backtester import run_backtest, run_backtest_schedule, MAX_BACKTEST_DAYS
 from charts import generate_equity_chart, build_backtest_charts
 from ._common import admin_only
 
@@ -190,6 +190,9 @@ async def _reply_single(message, result, display):
         f"⚠️ *Simulated on historical bars with a synthetic spread and single fixed-size position — "
         f"the live bot's dual-entry sizing isn't modeled here. Real fills, slippage, and news gaps will vary.*"
     )
+    if result.get("data_note"):
+        msg += f"\n\n{result['data_note']}"
+
     chart = generate_equity_chart(
         result["equity_curve"], title=f"XAUUSD Backtest Equity — {result['mode'].upper()} ({result['days']}d)")
     await _send_with_chart(
@@ -242,6 +245,10 @@ async def _reply_schedule(message, result):
         f"⚠️ *Not modeled: circuit breaker, news blockade, spread guard, dual-entry sizing. "
         f"Each strategy runs on the shared timeframe preset with its saved parameters.*"
     )
+
+    if result.get("data_note"):
+        msg += f"\n\n{result['data_note']}"
+
     chart = generate_equity_chart(
         result["equity_curve"], title=f"XAUUSD Schedule Replay — {result['mode'].upper()} ({result['days']}d)")
     await _send_with_chart(
@@ -298,7 +305,7 @@ async def backtest_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 await update.message.reply_text(f"❌ {err}", parse_mode="Markdown")
                 return
 
-    days = max(1, min(days, 180))
+    days = max(1, min(days, MAX_BACKTEST_DAYS))
 
     symbol = await asyncio.to_thread(get_gold_symbol)
     if not symbol:

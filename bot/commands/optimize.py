@@ -19,7 +19,7 @@ from core.db import (
     log_sweep_run,
 )
 from core.mt5 import get_gold_symbol
-from core.backtester import run_backtest_sweep, resolve_windows, MIN_SWEEP_SAMPLE, MAX_SWEEP_COMBOS
+from core.backtester import run_backtest_sweep, resolve_windows, MIN_SWEEP_SAMPLE, MAX_SWEEP_COMBOS, MAX_BACKTEST_DAYS
 from ._common import admin_only
 
 # Shared by /optimize view and /optimize history. "column" feeds the DB query
@@ -473,7 +473,7 @@ async def _optimize_run(update: Update, args, chat_id):
             window_arg = a.split("=", 1)[1]
         else:
             axes.append(a)
-    days = max(1, min(days, 180))
+    days = max(1, min(days, MAX_BACKTEST_DAYS))
     window_only = "none" in axes                      # `none` = sweep the windows only, no param axes
     axes = [a for a in axes if a != "none"]
 
