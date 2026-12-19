@@ -2,7 +2,7 @@
     "scanner_enabled": true,
     "timeframe_mode": "scalp",
     "active_strategy": "none",
-    "strategy_schedule": "rsi_reversion:1-21",
+    "strategy_schedule": "vol_compression:4-20 trend_breakout:13-17 rsi_reversion:4-21",
     "setup_forming_enabled": true,
     "broker_utc_offset_hours": 2,
     "heartbeat_enabled": false,

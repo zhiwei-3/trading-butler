@@ -9,7 +9,7 @@ from telegram.ext import ContextTypes
 
 from config import ALERT_STATE, TIMEFRAME_PRESETS, save_settings, apply_timeframe_mode
 from bot.registry import command, callback
-from bot.messaging import fit_lines
+from bot.messaging import fit_lines, reply_md
 from strategies import (STRATEGIES, STRATEGY_PRESETS, get_params, plan_sweep, reset_runtime, gates_summary,
                         get_runtime, default_strategy_key)
 from utils.schedule import parse_windows, parse_schedule, window_label
@@ -53,6 +53,7 @@ _USAGE = (
 WINDOW_PRESETS = {
     "sessions": ["0-7", "7-13", "13-17", "17-21"],
     "blocks4":  ["0-4", "4-8", "8-12", "12-16", "16-20", "20-24"],
+    "gold":     ["0-7", "7-12", "12-16", "16-21", "7-16", "12-21"],   # asia / london / ny-open / ny-late + two wide combos
 }
 
 
@@ -115,6 +116,22 @@ def _format_sweep_rows(rows, min_sample, rank_mode, axes):
             f"({g['wins']}W/{g['losses']}L) | Avg `{g['avg_r']}R` | DD `{g['max_drawdown_r']}R`{calmar_str}"
         )
     return lines
+
+
+async def _reply_chunked(message, lines, budget=3800):
+    """Sends `lines` as as many messages as needed, splitting only BETWEEN lines (a result row is one line
+    here, so no row is ever cut in half and no Markdown span is broken)."""
+    chunks, cur, used = [], [], 0
+    for line in lines:
+        if cur and used + len(line) + 1 > budget:
+            chunks.append("\n".join(cur))
+            cur, used = [], 0
+        cur.append(line)
+        used += len(line) + 1
+    if cur:
+        chunks.append("\n".join(cur))
+    for chunk in chunks:
+        await reply_md(message, chunk)
 
 
 # ---------------------------------------------------------------- /optimize view
@@ -183,9 +200,7 @@ async def _optimize_view(update: Update, args, chat_id):
     if not sort_key:
         lines.append(f"*(add a sort key to reorder: `{'`, `'.join(SORT_FIELDS)}` — e.g.* `/optimize view {run_id} avgr`*)*")
 
-    text = fit_lines(lines, note=(f"\n... *(truncated — {len(rows)} results saved; ranks beyond this are still "
-                                  f"usable with* `/optimize apply {run_id} <rank>` *)*"))
-    await update.effective_message.reply_text(text, parse_mode="Markdown")
+    await _reply_chunked(update.effective_message, lines)
 
 
 # ---------------------------------------------------------------- /optimize history
@@ -571,20 +586,8 @@ async def _optimize_run(update: Update, args, chat_id):
 
     reliable = sorted([g for g in valid if sample_size(g) >= min_sample], key=sort_key, reverse=True)
     thin = sorted([g for g in valid if sample_size(g) < min_sample], key=sort_key, reverse=True)
-    valid_sorted = reliable + thin
-
-    if reliable:
-        saved_rows = reliable
-        reliability_note = (
-            f"`{len(saved_rows)}` combo(s) met the reliability bar "
-            f"(≥ `{min_sample}` closed trades — 50% of the `{days}`-day window) and were saved."
-        )
-    else:
-        saved_rows = valid_sorted[:3]
-        reliability_note = (
-            f"⚠️ *No combo reached the `{min_sample}`-trade reliability bar for this `{days}`-day "
-            f"window — saving the top `{len(saved_rows)}` anyway, flagged as low-sample.*"
-        )
+    saved_rows = reliable + thin                     # EVERY valid combo is saved and shown; thin ones rank last
+    failed = len(grid) - len(valid)
 
     if win_list:
         sweep_window = "swept"         # each saved result carries its own window
@@ -620,25 +623,25 @@ async def _optimize_run(update: Update, args, chat_id):
     else:
         win_txt = f"`{window_arg}` (override)" if window_arg else "per strategy (schedule)"
     lines.append(f"🕒 **Entry window (UTC):** {win_txt}")
-    lines.append(f"📏 *Combos with < {min_sample} closed trades are shown but ranked last (unreliable sample size).*")
-    lines.append(reliability_note + "\n")
+    lines.append(
+        f"📏 `{len(reliable)}` reliable (≥ `{min_sample}` closed trades) · "
+        f"`{len(thin)}` ⚠️ low-sample (ranked last)"
+        + (f" · `{failed}` failed" if failed else "")
+    )
 
     rank_label = ("Net R ÷ Max Drawdown (risk-adjusted)" if rank_mode == "calmar"
                   else "Avg R per Trade" if rank_mode == "avgr" else "Net R")
-    display_rows = saved_rows[:10]
-    lines.append(f"🏆 **Top {len(display_rows)} Results (by {rank_label}, reliable samples first):**")
-    lines.extend(_format_sweep_rows(display_rows, min_sample, rank_mode, run_axes))
+    lines.append(f"\n🏆 **All {len(saved_rows)} Results (by {rank_label}, reliable samples first):**")
+    lines.extend(_format_sweep_rows(saved_rows, min_sample, rank_mode, run_axes))
 
     if run_id:
         lines.append(f"\n💡 `/optimize apply <rank>` to promote a result · `/optimize view {run_id}` or `/optimize history` to browse past sweeps.")
-
-    disclaimer = (
+    lines.append(
         "\n⚠️ *Backtested on historical bars with synthetic spread. Sweeping multiple dimensions "
         "increases overfit risk — validate on out-of-sample data before live deployment.*"
     )
 
-    body = fit_lines(lines, budget=3800 - len(disclaimer) - 40, note="\n... *(results truncated for length)*")
-    await update.message.reply_text(body + "\n" + disclaimer, parse_mode="Markdown")
+    await _reply_chunked(update.effective_message, lines)
 
 
 # ---------------------------------------------------------------- dispatcher
