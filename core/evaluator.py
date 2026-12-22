@@ -109,10 +109,12 @@ def package_signal(a, direction, close_price, sl_price, tp1_price, tp2_price, ba
     return (full_msg, chart_buf)
 
 
-def analyze_market(symbol, features=None):
+def analyze_market(symbol, features=None, closed_only=True):
     """
     features=None  -> compute only what the strategies active right now declare (+ the volume gate if enabled).  [scanner]
     features=ALL   -> compute every public feature.                                                              [/gold, /diagnose]
+    closed_only    -> decide on CLOSED candles only, like the backtester. df_entry and MarketData keep the
+                      forming bar: charts show it and strategy connectors drop it themselves.
     """
     entry_tf, trend_tf, macro_tf = ALERT_STATE["entry_tf"], ALERT_STATE["trend_tf"], ALERT_STATE["macro_tf"]
     strats = active_strategies()          # whoever is inside their schedule window right now
@@ -135,11 +137,16 @@ def analyze_market(symbol, features=None):
     df_trend = add_indicators(df_trend)
     df_macro = add_indicators(df_macro)
 
-    close_price = round(df_entry['close'].iloc[-1], 2)
-    rsi_val = round(df_entry['RSI'].iloc[-1], 2)
-    atr_val = round(df_entry['ATR'].iloc[-1], 2)
+    end = -1 if closed_only else None
+    entry_view, trend_view, macro_view = df_entry.iloc[:end], df_trend.iloc[:end], df_macro.iloc[:end]
+    if entry_view.empty or trend_view.empty or macro_view.empty:
+        return None
 
-    view = View(entry=df_entry, price=close_price, atr=atr_val, cfg=default_config(), macro=df_macro)
+    close_price = round(entry_view['close'].iloc[-1], 2)
+    rsi_val = round(entry_view['RSI'].iloc[-1], 2)
+    atr_val = round(entry_view['ATR'].iloc[-1], 2)
+
+    view = View(entry=entry_view, price=close_price, atr=atr_val, cfg=default_config(), macro=macro_view)
     a = {
         "symbol": symbol,
         "df_entry": df_entry,
@@ -147,9 +154,9 @@ def analyze_market(symbol, features=None):
         "close_price": close_price,
         "rsi_val": rsi_val,
         "atr_val": atr_val,
-        "entry_bullish": bool(df_entry['EMA_20'].iloc[-1] > df_entry['EMA_50'].iloc[-1]),
-        "trend_bullish": bool(df_trend['EMA_20'].iloc[-1] > df_trend['EMA_50'].iloc[-1]),
-        "macro_bullish": bool(df_macro['EMA_20'].iloc[-1] > df_macro['EMA_50'].iloc[-1]),
+        "entry_bullish": bool(entry_view['EMA_20'].iloc[-1] > entry_view['EMA_50'].iloc[-1]),
+        "trend_bullish": bool(trend_view['EMA_20'].iloc[-1] > trend_view['EMA_50'].iloc[-1]),
+        "macro_bullish": bool(macro_view['EMA_20'].iloc[-1] > macro_view['EMA_50'].iloc[-1]),
         **compute(wanted, view),
         "ctx": None,
         "ctxs": {},                        # {strategy_key: ctx} - one per active strategy

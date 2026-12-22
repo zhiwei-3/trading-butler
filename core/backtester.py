@@ -15,10 +15,10 @@ from strategies import get_strategy, get_params, STRATEGIES, Params, BacktestDat
 from utils.schedule import parse_schedule, parse_windows, in_window, window_label
 
 MIN_WARMUP_BARS = 210
-MAX_BARS_FORWARD = 200
+MAX_BARS_FORWARD = None          # a trade stays open until SL/TP or the end of the data, as live
 ENTRY_WINDOW = 200
 HTF_WINDOW = 200
-MIN_INDICATOR_BARS = 80
+MIN_INDICATOR_BARS = 200         # same higher-timeframe depth the live scanner fetches
 MAX_SWEEP_COMBOS = 150
 MIN_SWEEP_SAMPLE = 5
 MAX_BACKTEST_DAYS = 365          # hard cap for /backtest and /optimize
@@ -28,10 +28,7 @@ COVERAGE_TOLERANCE_DAYS = 5      # weekends/holidays: ignore gaps shorter than t
 
 def _min_warmup_days_for(timeframe, min_bars=MIN_INDICATOR_BARS):
     minutes = TF_MINUTES.get(timeframe, 60)
-    calendar_days = (minutes * min_bars) / (60 * 24)
-    if minutes >= 1440:
-        calendar_days *= 1.5
-    return calendar_days
+    return minutes * min_bars / (60 * 24) * 1.5 + 4      # x1.5 + 4 days covers weekends and holidays
 
 
 def _advance_cursor(times_arr, cursor, ts):
@@ -49,7 +46,8 @@ def _simulate_trade(df_entry, entry_idx, trade, spread_price=0.0, max_bars_forwa
     entry = trade["entry"]
     sl, tp1, tp2 = trade["sl_price"], trade["tp1_price"], trade["tp2_price"]
     risk = abs(entry - sl)
-    end_idx = min(entry_idx + max_bars_forward, len(df_entry) - 1)
+    last_idx = len(df_entry) - 1
+    end_idx = last_idx if max_bars_forward is None else min(entry_idx + max_bars_forward, last_idx)
     hit_tp1 = False
     mae = mfe = 0.0
 
@@ -605,7 +603,10 @@ def run_backtest_sweep(symbol, days=30, timeframe_mode=None, plan=None, spread_p
         names = list(axes)
         for vals in itertools.product(*(axes[n] for n in names)):
             over = dict(zip(names, vals))
-            if strat.valid_params(Params({**base, **over})):
+            merged = {**base, **over}
+            if "tp1_rr" in over and over["tp1_rr"] < merged.get("min_rrr", 0):
+                continue                      # below the floor: would not be the RR actually traded
+            if strat.valid_params(Params(merged)):
                 param_combos.append((skey, over))
 
     combos = [(skey, over, w) for skey, over in param_combos for w in win_list]

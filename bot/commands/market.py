@@ -205,7 +205,7 @@ async def gold_snapshot(update: Update, context: ContextTypes.DEFAULT_TYPE):
     symbol = await asyncio.to_thread(get_gold_symbol) or "XAUUSD"
 
     await context.bot.send_chat_action(chat_id=update.effective_chat.id, action="upload_photo")
-    analysis = await asyncio.to_thread(analyze_market, symbol, ALL)
+    analysis = await asyncio.to_thread(analyze_market, symbol, ALL, False)
 
     if not analysis:
         await update.effective_message.reply_text("❌ Failed to fetch MT5 market data for Gold.")
