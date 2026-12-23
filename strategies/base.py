@@ -117,7 +117,7 @@ class Strategy:
         return {}
 
     def decide(self, c):
-        """c: {close_price, rsi_val, atr_val, entry/trend/macro_bullish, full, ctx, state, p,
-               min_rrr, min_confluence_score, sl_mult, tp1_mult, tp2_mult, structure, near_zone}.
+        """c: {close_price, rsi_val, atr_val, entry/trend/macro_bullish, a, ctx, state, p,
+               structure, near_zone, window}.
         Return a trade dict (direction, entry, score, breakdown, sl/tp1/tp2_price, sl/tp1/tp2_dist, ...) or None."""
         return None

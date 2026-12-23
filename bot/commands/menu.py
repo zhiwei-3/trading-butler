@@ -3,7 +3,7 @@ from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.ext import ContextTypes
 
 from config import ALERT_STATE, TIMEFRAME_PRESETS, save_settings, apply_timeframe_mode
-from strategies import STRATEGY_PRESETS, get_strategy, get_params, reset_runtime, sizing_summary, active_strategies
+from strategies import STRATEGY_PRESETS, get_params, reset_runtime, sizing_summary, active_strategies
 from bot.registry import command, callback
 
 

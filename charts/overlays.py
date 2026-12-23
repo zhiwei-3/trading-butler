@@ -1,7 +1,6 @@
 # charts/overlays.py
 """Things drawn on top of candles: S/R box, order-block box, past-trade markers, legend."""
 
-import numpy as np
 from matplotlib.lines import Line2D
 
 from charts.theme import (C_SUP, C_RES, C_SR, C_BULL_OB, C_BEAR_OB, C_PAST, C_TP1, C_BE, C_SL, EXIT_RULES)

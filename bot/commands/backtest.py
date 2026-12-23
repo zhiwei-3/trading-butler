@@ -5,14 +5,13 @@ from telegram.error import TelegramError
 from telegram.ext import ContextTypes
 
 from config import ALERT_STATE, TIMEFRAME_PRESETS
-from bot.registry import command, callback
+from bot.registry import command
 from bot.messaging import strip_md, reply_md, reply_photo_md
 from strategies import STRATEGIES, STRATEGY_PRESETS, find_param, get_params, Params, gates_summary, default_strategy_key
 from utils.schedule import parse_windows
 from core.mt5 import get_gold_symbol
 from core.backtester import run_backtest, run_backtest_schedule, MAX_BACKTEST_DAYS
 from charts import generate_equity_chart, build_backtest_charts
-from ._common import admin_only
 
 _STRAT_KEYS = ("strategy", "strat")
 _WINDOW_KEYS = ("window", "win")

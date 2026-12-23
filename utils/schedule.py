@@ -58,14 +58,6 @@ def parse_windows(text):
         raise ValueError("use start-end UTC hours, e.g. 7-10 or 7-10,13-16 (or 'all')") from None
 
 
-def window_at(windows, hour):
-    """The first (start, end) window containing the UTC fractional `hour`, else None."""
-    for start, end in windows:
-        if in_window(hour, start, end):
-            return (start, end)
-    return None
-
-
 def window_label(w):
     return f"{w[0]:g}-{w[1]:g}"
 

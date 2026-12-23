@@ -1,7 +1,5 @@
 """PURE entry rules. Arrays are CLOSED bars, last element = signal bar. Shared by live and backtest."""
 
-import numpy as np
-
 SCORE = 65
 
 

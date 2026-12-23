@@ -16,7 +16,7 @@ from core.execution import (
     modify_position_sltp, pending_intent_count,
 )
 from utils.fmt import money
-from ._common import admin_only, md_safe
+from bot.messaging import md_safe
 
 
 _MAX_POSITION_ROWS = 12

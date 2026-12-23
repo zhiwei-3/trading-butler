@@ -8,7 +8,7 @@ from telegram import Update
 from telegram.ext import ContextTypes
 
 from config import ALERT_STATE, TIMEFRAME_PRESETS, save_settings, apply_timeframe_mode
-from bot.registry import command, callback
+from bot.registry import command
 from bot.messaging import fit_lines, reply_md
 from strategies import (STRATEGIES, STRATEGY_PRESETS, get_params, plan_sweep, reset_runtime, gates_summary,
                         get_runtime, default_strategy_key, Params)
@@ -20,7 +20,6 @@ from core.db import (
 )
 from core.mt5 import get_gold_symbol
 from core.backtester import run_backtest_sweep, resolve_windows, MIN_SWEEP_SAMPLE, MAX_SWEEP_COMBOS, MAX_BACKTEST_DAYS
-from ._common import admin_only
 
 # Shared by /optimize view and /optimize history. "column" feeds the DB query
 # (history) or the dict key (view, sorted in Python); "reverse"/"sql_dir" both

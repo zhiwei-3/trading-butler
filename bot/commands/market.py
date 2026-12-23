@@ -16,7 +16,6 @@ from core.evaluator import analyze_market
 from core.guards.spread import pips_of_spread
 from charts import generate_chart_snapshot
 from strategies import active_strategies, get_params, active_entries
-from ._common import admin_only, md_safe
 
 
 # ---------------------------------------------------------------- /news helpers
@@ -174,7 +173,6 @@ async def news_calendar_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 # ---------------------------------------------------------------- market snapshots
 
 @command("spread", "Check Spread & Guard Status", icon="📏", group="Market Analysis", order=2)
-@callback("btn_spread")
 async def spread_check_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     symbol = await asyncio.to_thread(get_gold_symbol)
     if not symbol:

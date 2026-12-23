@@ -8,7 +8,7 @@ from telegram import Update
 from telegram.error import BadRequest, NetworkError, TimedOut
 from telegram.ext import Application, ContextTypes
 from config import TELEGRAM_TOKEN, USER_ID, ALERT_STATE
-from core.db import init_db, current_version
+from core.db import init_db
 from core.mt5 import init_mt5
 from bot.registry import install, bot_commands, start_all_jobs, JOBS, COMMANDS
 from bot.audit import actor

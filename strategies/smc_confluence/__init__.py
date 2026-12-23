@@ -1,4 +1,3 @@
-from config import ALERT_STATE
 from utils.common import signal_spec
 
 from ..base import Strategy, Needs

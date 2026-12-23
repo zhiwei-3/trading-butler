@@ -2,27 +2,24 @@
 
 import re
 import math
-import logging
 import asyncio
 from itertools import accumulate
 from collections import defaultdict
 from datetime import datetime, timezone, timedelta, time as dtime
 from core.mt5 import mt5
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
-from telegram.error import BadRequest
 from telegram.ext import ContextTypes
 
 from config import ALERT_STATE
 from strategies import STRATEGIES
 from bot.registry import command, callback
-from bot.messaging import reply_md, reply_photo_md, edit_md, strip_md
+from bot.messaging import reply_md, reply_photo_md, edit_md, md_safe
 from core.db import get_dry_run_journal_signals, get_live_signal_links
 from core.mt5 import check_mt5_alive, MT5_LOCK, get_broker_utc_offset_seconds
 from core.account import HISTORY_START
 from core.stats import deal_stats
 from utils.fmt import money, pf_text
 from charts import generate_journal_chart
-from ._common import admin_only, md_safe
 
 
 PAGE_SIZE = 6

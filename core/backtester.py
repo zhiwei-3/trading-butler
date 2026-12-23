@@ -9,7 +9,7 @@ import pandas as pd
 from datetime import datetime, timezone, timedelta
 
 from config import ALERT_STATE, TIMEFRAME_PRESETS, TF_MINUTES
-from core.mt5 import mt5, fetch_history, get_broker_utc_offset_seconds
+from core.mt5 import fetch_history, get_broker_utc_offset_seconds
 from analysis import add_indicators, compute, View, default_config
 from strategies import get_strategy, get_params, STRATEGIES, Params, BacktestData, default_strategy_key
 from utils.schedule import parse_schedule, parse_windows, in_window, window_label
@@ -180,16 +180,6 @@ def resolve_windows(strategy_key, override=None):
     return own, ("schedule" if own else "none")
 
 
-def _fresh_state(strat, p):
-    state = {
-        "fractal_window": ALERT_STATE["fractal_window"],
-        "prev_ema_bearish": False,
-        "prev_ema_bullish": False,
-    }
-    state.update(strat.init_state(p))
-    return state
-
-
 # ---------------------------------------------------------------- the replay engine
 
 def _replay(prepared, strategies, entries, symbol, days, spread_pips, progress_callback, track_lost):
@@ -263,7 +253,7 @@ def _replay(prepared, strategies, entries, symbol, days, spread_pips, progress_c
         runners[key] = {
             "key": key, "strat": strat, "p": p, "prep": prep, "gate_vol": gate_vol,
             "features": tuple(set(strat.needs.features) | ({"vol_filter_ok"} if gate_vol else set())),
-            "state": _fresh_state(strat, p), "awake": False,
+            "state": strat.init_state(p), "awake": False,
         }
 
     cd_mins = int(ALERT_STATE.get("sl_cooldown_minutes", 30)) if ALERT_STATE.get("sl_cooldown_enabled", True) else 0
@@ -310,7 +300,7 @@ def _replay(prepared, strategies, entries, symbol, days, spread_pips, progress_c
             if r["key"] in seen:
                 r["awake"] = True
             elif r["awake"]:                                       # live parity: a sleeping strategy forgets its memory
-                r["state"] = _fresh_state(r["strat"], r["p"])
+                r["state"] = r["strat"].init_state(r["p"])
                 r["awake"] = False
                 probe.pop(r["key"], None)
         if not active:
@@ -342,8 +332,6 @@ def _replay(prepared, strategies, entries, symbol, days, spread_pips, progress_c
         entry_bullish = bool(ema20_arr[i] > ema50_arr[i])
         trend_bullish = bool(trend_ema20_arr[trend_cursor] > trend_ema50_arr[trend_cursor])
         macro_bullish = bool(macro_ema20_arr[macro_cursor] > macro_ema50_arr[macro_cursor])
-        prev_bear = bool(ema20_arr[i - 1] <= ema50_arr[i - 1]) if i > 0 else False
-        prev_bull = bool(ema20_arr[i - 1] >= ema50_arr[i - 1]) if i > 0 else False
 
         # ---- each active strategy builds its ctx (or skips the bar cheaply). During an SL cooldown it works on a
         #      throwaway copy of its state (live doesn't evaluate then), so measuring lost signals can never
@@ -356,7 +344,6 @@ def _replay(prepared, strategies, entries, symbol, days, spread_pips, progress_c
                     st = probe[r["key"]] = copy.deepcopy(r["state"])
             else:
                 st = r["state"]
-            st["prev_ema_bearish"], st["prev_ema_bullish"] = prev_bear, prev_bull
             ctx_bar = r["strat"].bar_context(r["prep"], i, r["p"], st)
             if ctx_bar is not None:
                 candidates.append((r, wid, ctx_bar, st))
@@ -390,7 +377,7 @@ def _replay(prepared, strategies, entries, symbol, days, spread_pips, progress_c
                 "a": a,                                   # same shape as the live analysis dict
                 "close_price": price_r, "rsi_val": rsi_r, "atr_val": atr_r,
                 "entry_bullish": entry_bullish, "trend_bullish": trend_bullish, "macro_bullish": macro_bullish,
-                "full": values, "ctx": ctx_bar, "state": st, "p": r["p"],
+                "ctx": ctx_bar, "state": st, "p": r["p"],
                 "structure": values.get("structure"), "near_zone": values.get("near_zone"),
                 "window": wid,
             }
