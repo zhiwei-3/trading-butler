@@ -8,13 +8,12 @@ from telegram.ext import ContextTypes
 from config import (ALERT_STATE, TIMEFRAME_PRESETS, save_settings, apply_timeframe_mode,
                     find_setting, settable_groups)
 from strategies import (STRATEGY_PRESETS, STRATEGIES, reset_runtime, resolve_param,
-                        Params, get_params, gates_summary)
+                        Params, get_params)
 from bot.registry import command, callback
 from bot.messaging import reply_md, edit_md, md_safe, fit_lines
 from utils.schedule import parse_schedule
 
 
-_GATES = {"structure": "require_structure", "volume": "require_volume"}
 _RESET_WORDS = ("default", "reset")
 _PAGE_BUDGET = 3200          # chars of parameter text per page (Telegram limit is 4096)
 
@@ -427,7 +426,7 @@ async def settings_toggle(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 # ---------------------------------------------------------------- selections & toggles
 
-@command("timeframe", "Change Analysis Timeframe Mode", icon="🕒", group="Strategy & Parameters", usage="/timeframe <mode>", order=2)
+@command("timeframe", "Change Analysis Timeframe Mode", icon="🕒", group="Strategy & Parameters", usage="/timeframe <mode>", order=2, listed=False)
 async def set_timeframe(update: Update, context: ContextTypes.DEFAULT_TYPE):
     args = context.args
     if not args or args[0].lower() not in TIMEFRAME_PRESETS:
@@ -485,53 +484,3 @@ async def set_strategy_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     )
 
 
-@command("filters", "Per-Strategy Hard Gates (structure/volume)", icon="🎛️", group="Strategy & Parameters",
-         usage="/filters [strategy] [structure|volume] [on|off]", order=4)
-async def filters_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    args = [a.lower() for a in (context.args or [])]
-
-    if not args:
-        lines = ["🎛️ **HARD GATES (per strategy)**\n"]
-        lines += [f"• `{key}` — {gates_summary(get_params(key))}" for key in STRATEGIES] or ["_No strategies installed._"]
-        lines.append(
-            "\n**Usage:** `/filters <strategy> structure|volume on|off`\n"
-            "Same as `/set <strategy>.require_structure|require_volume on|off`.\n"
-            "*The ATR/volume thresholds stay global (`atr_multiplier`, `volume_multiplier` in settings.json).*")
-        await update.message.reply_text("\n".join(lines), parse_mode="Markdown")
-        return
-
-    if len(args) == 3 and args[0] in STRATEGIES and args[1] in _GATES and args[2] in ("on", "off"):
-        skey, pkey = args[0], _GATES[args[1]]
-        if not any(prm.key == pkey for prm in STRATEGIES[skey].params):
-            await update.message.reply_text(f"❌ `{skey}` has no {args[1]} gate.", parse_mode="Markdown")
-            return
-        ALERT_STATE.setdefault("strategy_params", {}).setdefault(skey, {})[pkey] = (args[2] == "on")
-        save_settings()
-        await update.message.reply_text(f"✅ `{skey}` {args[1]} gate **{args[2].upper()}**", parse_mode="Markdown")
-        return
-
-    await update.message.reply_text("⚠️ Invalid format. Send `/filters` alone to see usage.", parse_mode="Markdown")
-
-
-@command("watchlist", "Adjust Early Watchlist Pings", icon="👀", group="Strategy & Parameters", usage="/watchlist on|off", order=5)
-async def watchlist_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    args = context.args
-    if not args:
-        await update.message.reply_text(
-            "👀 **WATCHLIST SETTINGS**\n\n"
-            f"• **Status:** {'ON ✅' if ALERT_STATE['setup_forming_enabled'] else 'OFF ❌'}\n"
-            "• **Trigger distance:** set per strategy — `/set <strategy>.watch_margin <val>`\n"
-            "**Usage:** `/watchlist on|off`",
-            parse_mode="Markdown"
-        )
-        return
-    sub = args[0].lower()
-    if sub == "on":
-        ALERT_STATE["setup_forming_enabled"] = True
-    elif sub == "off":
-        ALERT_STATE["setup_forming_enabled"] = False
-    else:
-        await update.message.reply_text("⚠️ Unknown option. Use `on` or `off`.", parse_mode="Markdown")
-        return
-    save_settings()
-    await update.message.reply_text("✅ Watchlist setting updated.", parse_mode="Markdown")

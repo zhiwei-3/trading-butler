@@ -3,7 +3,6 @@
 import re
 import math
 import asyncio
-from itertools import accumulate
 from collections import defaultdict
 from datetime import datetime, timezone, timedelta, time as dtime
 from core.mt5 import mt5
@@ -52,8 +51,6 @@ _VALID = {
     "strat": {"a", *"0123456789"},
 }
 _RESULT_NAME = {"W": "WIN", "L": "LOSS", "E": "BE", "O": "OPEN"}
-_SORT_NEXT = {"r": "o", "o": "b", "b": "w", "w": "r"}
-_SORT_LABEL = {"r": "🕒 Newest", "o": "🕘 Oldest", "b": "🏆 Best", "w": "💀 Worst"}
 
 _ORIGIN_TEST = {
     "a": lambda t: True,
@@ -134,7 +131,7 @@ _SORT = {"recent": "r", "newest": "r", "oldest": "o", "best": "b", "worst": "w"}
 
 _USAGE = (
     "📓 **TRADE JOURNAL**\n\n"
-    "Just send `/journal` and use the buttons — everything is one tap.\n\n"
+    "Buttons cover period and source. Type the rest.\n\n"
     "**Typed shortcuts (optional):**\n"
     "• **Period:** `today` · `yesterday` · `week` · `month` · `all` · `14d`\n"
     "• **Side:** `buy` · `sell`\n"
@@ -431,42 +428,6 @@ def _build_view(st):
     return {"curr": curr, "rows": rows, "err": err}
 
 
-# ================================================================ text visuals
-
-_SPARK = "▁▂▃▄▅▆▇█"
-
-
-def _sparkline(values, width=24):
-    if len(values) < 2:
-        return ""
-    if len(values) > width:
-        step = len(values) / width
-        values = [values[min(int((i + 1) * step) - 1, len(values) - 1)] for i in range(width)]
-    lo, hi = min(values), max(values)
-    if hi - lo < 1e-9:
-        return _SPARK[3] * len(values)
-    return "".join(_SPARK[int((v - lo) / (hi - lo) * (len(_SPARK) - 1))] for v in values)
-
-
-def _outcome_bar(w, l, be, width=10):
-    n = w + l + be
-    if not n:
-        return ""
-    g = min(round(w / n * width), width)
-    r = min(round(l / n * width), width - g)
-    return "🟩" * g + "🟥" * r + "⬜" * (width - g - r)
-
-
-def _day_strip(closed, max_days=14):
-    daily = defaultdict(float)
-    for t in closed:
-        daily[t["time"].date()] += t["net_pnl"]
-    days = sorted(daily)[-max_days:]
-    if len(days) < 2:
-        return ""
-    return "".join("🟩" if daily[d] > _EPS else "🟥" if daily[d] < -_EPS else "⬜" for d in days)
-
-
 def _origin(t):
     if t["source"] == "dry":
         return "🧪"
@@ -520,32 +481,17 @@ def _keyboard(st, page, pages):
         return [_btn(label, st, st[field] == code, **{field: code}) for label, code in options]
 
     kb = [
-        row("period", [("Today", "t"), ("Yest", "y"), ("Week", "w"), ("Month", "m"), ("All", "a")]),
-        row("side", [("Buy+Sell", "a"), ("🟢 Buy", "B"), ("🔴 Sell", "S")]),
-        row("result", [("Any result", "a"), ("✅ Win", "W"), ("❌ Loss", "L"), ("🔒 BE", "E"), ("⏳ Open", "O")]),
-        row("origin", [("Any", "a"), ("🤖 Bot", "b"), ("🖐️ Man", "m"), ("💰 Live", "l"), ("🧪 Dry", "d")]),
-        [
-            InlineKeyboardButton(f"{_SORT_LABEL[st['sort']]} ↻",
-                                 callback_data=_encode("j", st, sort=_SORT_NEXT[st["sort"]], page=1)),
-            InlineKeyboardButton("📈 Chart", callback_data=_encode("jc", st)),
-            InlineKeyboardButton("🔄", callback_data=_encode("j", st)),
-        ],
+        row("period", [("Today", "t"), ("Week", "w"), ("Month", "m"), ("All", "a")]),
+        row("origin", [("All", "a"), ("💰 Live", "l"), ("🧪 Dry", "d")]),
+        [InlineKeyboardButton("📈 Chart", callback_data=_encode("jc", st)),
+         InlineKeyboardButton("🔄 Refresh", callback_data=_encode("j", st))],
     ]
-
-    keys = _strat_keys()
-    if keys:
-        cur = st["strat"]
-        idx = int(cur) if cur != "a" and int(cur) < len(keys) else None
-        nxt = "0" if idx is None else (str(idx + 1) if idx + 1 < len(keys) else "a")
-        label = "🧩 All strategies" if idx is None else f"🧩 {keys[idx]}"
-        kb.append([InlineKeyboardButton(f"{label} ↻", callback_data=_encode("j", st, strat=nxt, page=1))])
-
     if pages > 1:
         kb.append([
-            InlineKeyboardButton("◀ Prev" if page > 1 else "·",
+            InlineKeyboardButton("◀" if page > 1 else "·",
                                  callback_data=_encode("j", st, page=page - 1) if page > 1 else "jn"),
             InlineKeyboardButton(f"{page}/{pages}", callback_data="jn"),
-            InlineKeyboardButton("Next ▶" if page < pages else "·",
+            InlineKeyboardButton("▶" if page < pages else "·",
                                  callback_data=_encode("j", st, page=page + 1) if page < pages else "jn"),
         ])
     return InlineKeyboardMarkup(kb)
@@ -570,19 +516,10 @@ def _render(st, view):
     elif not s["n"]:
         lines.append(f"⏳ `{open_n}` open trade(s), none closed yet.")
     else:
-        lines.append(f"{_outcome_bar(s['wins'], s['losses'], be_n)}  **{s['win_rate']}%** win rate")
-        lines.append(f"`{s['wins']}W · {s['losses']}L · {be_n}BE` | Open: `{open_n}`")
-        spark = _sparkline(list(accumulate(t["net_pnl"] for t in closed)))
-        lines.append((f"📈 `{spark}`  " if spark else "💰 ") + f"**{money(s['pnl'], curr)}**")
-        strip = _day_strip(closed)
-        if strip:
-            lines.append(f"🗓 {strip}")
         lines += [
-            "",
-            f"• **PF:** `{pf_text(s)}` | **Expectancy:** `{money(s['expectancy'], curr)}`",
-            f"• **Avg Win:** `{money(s['avg_win'], curr)}` | **Avg Loss:** `{money(s['avg_loss'], curr)}`",
-            f"• **Best:** `{money(s['best'], curr)}` | **Worst:** `{money(s['worst'], curr)}`",
-            f"• **Max DD:** `{s['max_dd']:,.2f} {curr}` | **Streaks:** `{s['max_w']}W / {s['max_l']}L`",
+            f"**{money(s['pnl'], curr)}** · {s['win_rate']}% win rate",
+            f"`{s['wins']}W · {s['losses']}L · {be_n}BE · {open_n} open`",
+            f"PF `{pf_text(s)}` · Max DD `{s['max_dd']:,.2f} {curr}`",
         ]
         by_origin = defaultdict(list)
         for t in closed:

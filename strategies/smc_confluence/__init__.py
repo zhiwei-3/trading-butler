@@ -4,7 +4,7 @@ from ..base import Strategy, Needs
 from .._lib import rsi_watch, rsi_valid, sizing_spec
 from . import connectors, rules
 from .params import PARAMS
-from .scoring import build_reasons, format_confluence_breakdown
+from .scoring import build_reasons
 
 
 class SmcConfluence(Strategy):
@@ -55,21 +55,12 @@ class SmcConfluence(Strategy):
 
         d, score, breakdown, t = found["direction"], found["score"], found["breakdown"], found["targets"]
         is_buy = d == "BUY"
-        close_price, atr_val = a["close_price"], a["atr_val"]
-        side = "bullish" if is_buy else "bearish"
-        ob = a["order_block"]
-        ob_txt = f"{'Bullish' if is_buy else 'Bearish'} OB ✅ @ ${ob['ob_level']}" if ob[f"{side}_ob"] else "None"
-
+        close_price = a["close_price"]
         msg = (
-            f"🏆 **TRADING BUTLER SIGNAL ALERT** 🏆\n\n"
-            f"• **Type:** `{'BUY 🟢' if is_buy else 'SELL 🔴'}` | **Timeframe:** {a['tf_label']}\n"
-            f"📍 **Entry:** `${close_price}` | 📊 **14-ATR:** `${atr_val}`\n"
-            f"🛡️ **SL:** `${t['sl_price']}` ({t['sl_source']}, {t['sl_dist']} pts)\n"
-            f"🎯 **TP1:** `${t['tp1_price']}` ({t['tp1_source']}) | 🎯 **TP2:** `${t['tp2_price']}` (RRR: `1:{t['rrr']}`)\n\n"
-            f"{format_confluence_breakdown(score, breakdown)}\n\n"
-            f"💧 **Sweep:** {side.title() + ' Sweep ✅' if a['sweeps'][side + '_sweep'] else 'None'}\n"
-            f"⚡ **FVG:** {side.title() + ' FVG ✅' if a['fvg'][side + '_fvg'] else 'None'}\n"
-            f"🧱 **Order Block:** {ob_txt}"
+            f"🏆 **{d} {a.get('symbol', 'XAUUSD')}** {'🟢' if is_buy else '🔴'} · score {score}/100\n\n"
+            f"📍 Entry `${close_price}`\n"
+            f"🛡️ SL `${t['sl_price']}`\n"
+            f"🎯 TP1 `${t['tp1_price']}` · TP2 `${t['tp2_price']}` · RRR `1:{t['rrr']}`"
         )
         return [signal_spec(d, close_price, t["sl_price"], t["tp1_price"], t["tp2_price"], msg,
                             score=score, reasons=build_reasons(d, a, score, breakdown, t, p),

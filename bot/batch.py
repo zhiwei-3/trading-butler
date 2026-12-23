@@ -23,8 +23,7 @@ from bot.messaging import reply_md, fit_lines
 from bot.audit import in_batch, actor
 from utils.logkit import audit
 
-BATCHABLE = {"set", "filters", "watchlist", "timeframe", "strategy",
-             "heartbeat", "scanner_on", "scanner_off"}
+BATCHABLE = {"set", "timeframe", "strategy", "scanner", "heartbeat"}
 MAX_LINES = 25
 
 

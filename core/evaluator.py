@@ -61,36 +61,18 @@ def package_signal(a, direction, close_price, sl_price, tp1_price, tp2_price, ba
                 sl=sl_price, tp1=tp1_price, tp2=tp2_price, score=score, dual=dual, lots=lots_leg,
                 queued=queued, skipped_because=blocker, strategy=strategy)
 
-    lot_disp = lots_leg if lots_leg else ALERT_STATE.get("fixed_lot_size", 0.01)
-    exec_note = ""
-    pos_info = ""
     if blocker:
-        exec_note = f"⏭️ *Alert only — no order placed:* {blocker}\n\n"
+        note = f"⏭️ No order: {blocker}"
     elif not ALERT_STATE.get("auto_trade_enabled"):
-        exec_note = ("📝 *Auto-trade is OFF — alert and paper-tracking only, no order will be placed "
-                     "(`/trade on` arms dry-run).*\n\n")
+        note = "📝 Auto-trade off, paper-tracked only"
     else:
-        mode_lbl = "DRY-RUN" if ALERT_STATE.get("trade_dry_run", True) else "LIVE"
-        if dual:
-            exec_note = (
-                f"🤖 *Auto-trade {mode_lbl}* — 2 legs of `{lot_disp}` lots each: Leg 1 closes fully "
-                f"at TP1, Leg 2's SL trails to break-even the moment TP1 hits and runs for TP2.\n\n"
-            )
-        else:
-            exec_note = (
-                f"🤖 *Auto-trade {mode_lbl}* — 1 leg of `{lot_disp}` lots, targeting **TP1 only** "
-                f"(this setup is single-leg).\n\n"
-            )
-        sizing_line = sizing_text if sizing_text else f"`{lot_disp}` lots per leg (fixed)"
-        pos_info = (
-            f"💼 **Position Plan:**\n"
-            f"• **Sizing:** {sizing_line}\n"
-            f"• **Legs:** {'2 — TP1 full close + TP2/BE runner 🎯🎯' if dual else '1 — TP1 only 🎯'}\n\n"
-        )
+        mode = "🧪 Dry-run" if ALERT_STATE.get("trade_dry_run", True) else "🟢 Live"
+        size = sizing_text or f"`{ALERT_STATE.get('fixed_lot_size', 0.01)}` lots per leg"
+        note = f"{mode} · {2 if dual else 1} leg(s) · {size}"
+    if strategy:
+        note += f"\n🧩 `{strategy}`"
 
-    reasons_block = format_reasons(reasons)
-    strat_tag = f"🧩 **Strategy:** `{strategy}`\n\n" if strategy else ""
-    full_msg = base_msg + "\n\n" + strat_tag + (reasons_block + "\n\n" if reasons_block else "") + pos_info + exec_note
+    full_msg = "\n\n".join(part for part in (base_msg, format_reasons(reasons), note) if part)
 
     try:
         trades_hist = get_recent_trades_for_chart(limit=30, symbol=symbol)

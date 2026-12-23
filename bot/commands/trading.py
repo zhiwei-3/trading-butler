@@ -13,7 +13,7 @@ from core.mt5 import check_mt5_alive, get_tick, MT5_LOCK
 from core.db import get_open_dry_run_signals
 from core.execution import (
     list_managed_positions, close_position, close_all_managed,
-    modify_position_sltp, pending_intent_count,
+    modify_position_sltp,
 )
 from utils.fmt import money
 from bot.messaging import md_safe
@@ -119,74 +119,36 @@ def _fetch_dry_run_positions(curr="USD"):
     return positions
 
 
-@command("trade", "Arm / Disarm Live Execution", icon="🤖", group="Trade Execution & History", usage="/trade [on|off|dry|live CONFIRM]", order=1)
+@command("trade", "Auto-trading mode", icon="🤖", group="Trade Execution & History",
+         usage="/trade on|off|dry|live CONFIRM", order=1)
 async def trade_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Arms/disarms live execution. Going LIVE requires an explicit confirmation token."""
-    args = [a.lower() for a in (context.args or [])]
+    """Going LIVE requires an explicit, case-sensitive confirmation token."""
+    args = context.args or []
+    sub = args[0].lower() if args else ""
+    say = lambda text: update.effective_message.reply_text(text, parse_mode="Markdown")
 
-    if not args:
-        armed = ALERT_STATE.get("auto_trade_enabled", False)
-        dry = ALERT_STATE.get("trade_dry_run", True)
-        mode = "🔴 DISARMED" if not armed else ("🧪 ARMED (DRY-RUN)" if dry else "🟢 ARMED (LIVE MONEY)")
-        await update.effective_message.reply_text(
-            "🤖 **TRADE EXECUTION ENGINE**\n\n"
-            f"• **Status:** `{mode}`\n"
-            f"• **Magic Number:** `{ALERT_STATE.get('magic_number')}`\n"
-            f"• **Sizing:** `{sizing_summary(ALERT_STATE.get('active_strategy'))}` "
-            f"(`/set dyn_lots on|off` · `/set risk <%>` for the active strategy)\n"
-            f"• **Max Open Trades:** `{ALERT_STATE.get('max_open_trades', 1)}` *(a dual entry counts as 1)*\n"
-            f"• **Slippage Allowance:** `{ALERT_STATE.get('max_slippage_points')}` points\n"
-            f"• **Entry Drift Abort:** `{ALERT_STATE.get('max_entry_drift_pct')}%` of SL\n"
-            f"• **Flatten on Circuit Breaker:** {'ON ✅' if ALERT_STATE.get('flatten_on_circuit_breaker') else 'OFF ❌'}\n"
-            f"• **Queued Intents:** `{pending_intent_count()}`\n\n"
-            "**Usage:**\n"
-            "• `/trade on` — arm in dry-run (safe)\n"
-            "• `/trade off` — disarm entirely\n"
-            "• `/trade dry` — back to dry-run\n"
-            "• `/trade live CONFIRM` — ⚠️ send **real orders**\n"
-            "• `/positions` · `/close <ticket|all>`",
-            parse_mode="Markdown"
-        )
+    if sub == "live" and args[1:2] != ["CONFIRM"]:
+        await say("⚠️ This sends **real orders**. Confirm with `/trade live CONFIRM`")
         return
-
-    sub = args[0]
-    if sub == "on":
-        ALERT_STATE["auto_trade_enabled"] = True
-        ALERT_STATE["trade_dry_run"] = True
+    if sub in ("on", "dry", "live"):
+        if sub != "dry":
+            ALERT_STATE["auto_trade_enabled"] = True
+        ALERT_STATE["trade_dry_run"] = sub != "live"
         save_settings()
-        await update.effective_message.reply_text(
-            "🧪 **Auto-trade ARMED in DRY-RUN.** Orders will be built and logged but never sent.\n"
-            "Watch a few signals, then `/trade live CONFIRM`.", parse_mode="Markdown")
     elif sub == "off":
         ALERT_STATE["auto_trade_enabled"] = False
         save_settings()
-        await update.effective_message.reply_text(
-            "🔴 **Auto-trade DISARMED.** Open positions are untouched — use `/close all` to flatten.",
-            parse_mode="Markdown")
-    elif sub == "dry":
-        ALERT_STATE["trade_dry_run"] = True
-        save_settings()
-        await update.effective_message.reply_text("🧪 **Dry-run re-enabled.** No further orders will be sent.", parse_mode="Markdown")
-    elif sub == "live":
-        if len(context.args) < 2 or context.args[1] != "CONFIRM":
-            await update.effective_message.reply_text(
-                "⚠️ **This sends real orders with real money.**\n\n"
-                "Confirm with exactly: `/trade live CONFIRM`", parse_mode="Markdown")
-            return
-        ALERT_STATE["auto_trade_enabled"] = True
-        ALERT_STATE["trade_dry_run"] = False
-        save_settings()
-        await update.effective_message.reply_text(
-            "🟢 **LIVE EXECUTION ENABLED.**\n\n"
-            f"• Sizing: `{sizing_summary(ALERT_STATE.get('active_strategy'))}`\n"
-            f"• Each strategy decides single-leg or dual-leg entries\n"
-            f"• Max `{ALERT_STATE.get('max_daily_trades')}` fills/day, up to `{ALERT_STATE.get('max_open_trades', 1)}` trade idea(s) open at once\n"
-            f"• Circuit breaker: `{ALERT_STATE.get('max_daily_losses')}` losses / "
-            f"`-{ALERT_STATE.get('max_daily_drawdown_r')}R`\n\n"
-            "🧯 Kill switch: `/trade off` then `/close all`.\n"
-            "*Confirm AutoTrading is enabled in the MT5 terminal.*", parse_mode="Markdown")
+
+    if not ALERT_STATE.get("auto_trade_enabled"):
+        mode = "🔴 Off"
     else:
-        await update.effective_message.reply_text("⚠️ Unknown option. Send `/trade` for usage.", parse_mode="Markdown")
+        mode = "🧪 Dry-run" if ALERT_STATE.get("trade_dry_run", True) else "🟢 LIVE"
+    note = "\nOpen positions are untouched. `/close all` flattens." if sub == "off" else ""
+    await say(f"🤖 **Trading:** {mode}\n"
+              f"Sizing `{sizing_summary(ALERT_STATE.get('active_strategy'))}` · "
+              f"Max open `{ALERT_STATE.get('max_open_trades', 1)}` · "
+              f"Max fills/day `{ALERT_STATE.get('max_daily_trades')}`{note}\n\n"
+              f"`/trade on|off|dry|live CONFIRM`")
 
 
 def _project_sltp(symbol, direction, volume, entry, sl, tp):
@@ -347,7 +309,7 @@ async def close_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f"{icon} **Close `#{ticket}`** — {md_safe(res['reason'])}", parse_mode="Markdown")
 
 
-@command("breakeven", "Move SL to Break-Even", icon="🔒", group="Trade Execution & History", usage="/breakeven <ticket>", order=5)
+@command("breakeven", "Move SL to Break-Even", icon="🔒", group="Trade Execution & History", usage="/breakeven <ticket>", order=5, listed=False)
 async def breakeven_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Manually trail a managed position's SL to its entry price."""
     if not context.args:

@@ -1,4 +1,3 @@
-# bot/commands/general.py
 import asyncio
 from datetime import datetime, timedelta, time as dtime
 
@@ -14,135 +13,93 @@ from bot.registry import command, callback, restart_job, stop_job, help_text
 from bot.messaging import reply_md
 from utils.fmt import money
 
+_NAMED = {"week": 7, "month": 30}
+
 
 def _parse_period(args):
-    """
-    /account, /positions, or /journal -> all time
-    today|week|month|all
-    7d | 7 -> rolling N days (1..365)
-    "Today" starts at 00:00 in the PC's local timezone.
-    """
-    now = datetime.now().astimezone()
-    midnight = datetime.combine(now.date(), dtime.min).astimezone()   # local midnight (DST-correct)
-    if not args:
-        return HISTORY_START, "All Time", True
-
-    arg = args[0].lower().strip()
-    if arg in ("today", "1d"):
-        return midnight, "Today", False
-    if arg in ("week", "7d"):
-        return now - timedelta(days=7), "Last 7 Days", False
-    if arg in ("month", "30d"):
-        return now - timedelta(days=30), "Last 30 Days", False
-    if arg in ("all", "alltime", "all-time", "max"):
-        return HISTORY_START, "All Time", True
-
-    digits = arg[:-1] if arg.endswith("d") else arg
-    if digits.isdigit():
-        days = max(1, min(int(digits), 365))
-        return now - timedelta(days=days), f"Last {days} Day{'s' if days != 1 else ''}", False
-    return None, None, False
+    """(since, label). today | week | month | all | <days>. (None, None) if invalid."""
+    arg = args[0].lower().strip() if args else "all"
+    if arg in ("all", "max"):
+        return HISTORY_START, "All time"
+    if arg == "today":
+        return datetime.combine(datetime.now().date(), dtime.min).astimezone(), "Today"
+    digits = str(_NAMED.get(arg, arg.removesuffix("d")))
+    if not digits.isdigit():
+        return None, None
+    days = max(1, min(int(digits), 365))
+    return datetime.now().astimezone() - timedelta(days=days), f"Last {days}d"
 
 
-@command("start", "Show Quick Command Guide", icon="🤵‍♂️", group="Core & Dashboards", order=0, listed=False)
+def set_scanner(context, chat_id, on):
+    ALERT_STATE["scanner_enabled"] = on
+    save_settings()
+    if on:
+        restart_job(context.job_queue, "xauusd_scanner", chat_id)
+    else:
+        stop_job(context.job_queue, "xauusd_scanner")
+
+
+@command("start", "Command guide", group="Core & Dashboards", order=0, listed=False)
 async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await update.message.reply_text(help_text(), parse_mode="Markdown")
+    await reply_md(update.effective_message, help_text())
 
 
-@command("account", "Executive Capital & Margin Health", icon="💳", group="Core & Dashboards", usage="/account [period]", order=2)
+@command("status", "Bot health", icon="🩺", group="Core & Dashboards", order=2)
+@callback("btn_status")
+async def status_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await reply_md(update.effective_message, await build_status_snapshot())
+
+
+@command("scanner", "Signals on or off", icon="📡", group="Core & Dashboards", usage="/scanner on|off", order=3)
+async def scanner_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    arg = context.args[0].lower() if context.args else ""
+    if arg not in ("on", "off"):
+        state = "on" if ALERT_STATE["scanner_enabled"] else "off"
+        await reply_md(update.effective_message, f"📡 Scanner is **{state}**. Use `/scanner on|off`.")
+        return
+    set_scanner(context, update.effective_chat.id, arg == "on")
+    await reply_md(update.effective_message, f"📡 Scanner **{arg}**.")
+
+
+@command("heartbeat", "Periodic status pings", icon="💓", group="Core & Dashboards",
+         usage="/heartbeat on|off|test", order=4)
+async def heartbeat_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    arg = context.args[0].lower() if context.args else ""
+    if arg == "test":
+        await reply_md(update.effective_message, f"💓 **Test heartbeat**\n\n{await build_status_snapshot()}")
+        return
+    if arg in ("on", "off"):
+        ALERT_STATE["heartbeat_enabled"] = arg == "on"
+        save_settings()
+        restart_job(context.job_queue, "heartbeat_ping", update.effective_chat.id)     # starts only if enabled
+    state = "on" if ALERT_STATE["heartbeat_enabled"] else "off"
+    await reply_md(update.effective_message,
+                   f"💓 Heartbeat **{state}**, every `{ALERT_STATE['heartbeat_interval_hours']}h`\n"
+                   "`/heartbeat on|off|test`")
+
+
+@command("account", "Balance and results", icon="💳", group="Trade Execution & History",
+         usage="/account [today|week|month|all]", order=6)
 @callback("btn_account")
 async def account_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Executive view of capital, margin, deposits/withdrawals, net realized PnL, and signal engine stats."""
-    since_utc, period_str, _is_all = _parse_period(context.args)
-    if since_utc is None:
-        await update.effective_message.reply_text(
-            "⚠️ **Usage:** `/account [period]`\n\n"
-            "• `/account` — all time\n"
-            "• `/account today` · `/account week` · `/account month` · `/account 14d`",
-            parse_mode="Markdown"
-        )
+    since, label = _parse_period(context.args)
+    if since is None:
+        await reply_md(update.effective_message, "Use `/account today|week|month|all` or a number of days.")
         return
-
     data, err = await asyncio.to_thread(fetch_account_data)
     if err:
-        await update.effective_message.reply_text(err, parse_mode="Markdown")
+        await reply_md(update.effective_message, err)
         return
-    counts = await asyncio.to_thread(get_signal_stats)
-
+    sig = signal_summary(await asyncio.to_thread(get_signal_stats))
+    st = deal_stats([t for t in data["trades"] if t["time"] >= since])
+    ret = realized_return_pct(data["equity"], data["deposits"], data["withdrawals"])
     curr = data["currency"]
-    balance, equity, float_pnl = data["balance"], data["equity"], data["profit"]
-    float_pct = (float_pnl / balance * 100) if balance else 0.0
-    pnl_icon = "📈" if float_pnl > 0 else ("📉" if float_pnl < 0 else "⚖️")
-
-    st = deal_stats([t for t in data["trades"] if t["time"] >= since_utc])
-    sig = signal_summary(counts)
-    ret = realized_return_pct(equity, data["deposits"], data["withdrawals"])
-    ret_str = f"{ret:+.2f}%" if ret is not None else "N/A"
-
-    text = (
-        f"💳 **ACCOUNT & CAPITAL SNAPSHOT**\n\n"
-        f"**👤 Account Details**\n"
-        f"• **Account:** `{data['login']}` (`{data['server']}`) | **Leverage:** `1:{data['leverage']}`\n"
-        f"• **Balance:** `${balance:,.2f} {curr}` | **Equity:** `${equity:,.2f} {curr}`\n"
-        f"• **Floating PnL:** `{money(float_pnl, curr)}` (`{float_pct:+.2f}%`) {pnl_icon}\n"
-        f"• **Margin:** `${data['margin']:,.2f}` | **Free Margin:** `${data['free_margin']:,.2f}` | "
-        f"**Margin Level:** `{data['margin_level']:.1f}%`\n\n"
-        f"**📊 Capital Summary ({period_str})**\n"
-        f"• **Total Deposited:** `${data['deposits']:,.2f}` | **Withdrawn:** `${data['withdrawals']:,.2f}`\n"
-        f"• **Net Realized PnL:** `{money(st['pnl'], curr)}` ({st['wins']}W - {st['losses']}L)\n"
-        f"• **Account Realized Return:** `{ret_str}`\n\n"
-        f"**🧪 Bot Signals (Forward-Test Engine)**\n"
-        f"• **Total Signals:** `{sig['total']}` | **Pending:** `{sig['pending']}` | "
-        f"**Runners Active:** `{sig['running']}` | **Alert-Only:** `{sig['skipped']}`\n"
-        f"• 🎯 TP1: `{sig['tp1']}` | 🚀 TP2: `{sig['tp2']}` | 🔒 BE: `{sig['be']}` | 🛡️ SL: `{sig['sl']}`\n"
-        f"• **Forward Win Rate:** `{sig['win_rate']}%` (`{sig['wins']}/{sig['closed']}` closed signals)\n\n"
-        f"💡 _Tip: Use `/positions` for open trades and `/journal` for deal history & analytics._"
-    )
-
-    await update.effective_message.reply_text(text, parse_mode="Markdown")
-
-
-@command("scanner_on", "Activate Market Scanner", icon="🟢", group="Core & Dashboards", order=30)
-@callback("btn_scanner_on")
-async def enable_scanner(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    ALERT_STATE["scanner_enabled"] = True
-    save_settings()
-    restart_job(context.job_queue, "xauusd_scanner", update.effective_chat.id)
-    await update.effective_message.reply_text("🟢 **Market Scanner Activated!** Checking XAUUSD every 60 seconds.", parse_mode="Markdown")
-
-
-@command("scanner_off", "Deactivate Market Scanner", icon="🔴", group="Core & Dashboards", order=31)
-@callback("btn_scanner_off")
-async def disable_scanner(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    ALERT_STATE["scanner_enabled"] = False
-    save_settings()
-    stop_job(context.job_queue, "xauusd_scanner")
-    await update.effective_message.reply_text("🔴 **Market Scanner Deactivated.**", parse_mode="Markdown")
-
-
-@command("status", "Full Bot Health Check", icon="🩺", group="Core & Dashboards", order=5)
-async def status_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    snapshot = await build_status_snapshot()
-    await reply_md(update.message, f"🩺 **BOT STATUS CHECK**\n\n{snapshot}")
-
-
-@command("heartbeat", "Adjust Periodic Status Pings", icon="💓", group="Testing & Utility",
-         usage="/heartbeat on|off|test", order=30)
-async def heartbeat_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    args = context.args
-    chat_id = update.effective_chat.id
-    if not args:
-        status = "🟢 ON" if ALERT_STATE["heartbeat_enabled"] else "🔴 OFF"
-        await update.message.reply_text(f"💓 **HEARTBEAT:** {status} every `{ALERT_STATE['heartbeat_interval_hours']}h`\n\n**Usage:** `/heartbeat on|off|test`", parse_mode="Markdown")
-        return
-    sub = args[0].lower()
-    if sub == "test":
-        snapshot = await build_status_snapshot()
-        await reply_md(update.message, f"💓 **TEST HEARTBEAT**\n\n{snapshot}")
-    elif sub in ("on", "off"):
-        ALERT_STATE["heartbeat_enabled"] = (sub == "on")
-        save_settings()
-        restart_job(context.job_queue, "heartbeat_ping", chat_id)     # starts only if enabled
-        await update.message.reply_text(f"{'✅' if sub == 'on' else '🔴'} Heartbeat **{sub.upper()}**", parse_mode="Markdown")
-    else:
-        await update.message.reply_text("⚠️ **Unknown option.** Usage: `/heartbeat on|off|test`", parse_mode="Markdown")
+    await reply_md(update.effective_message, "\n".join([
+        "💳 **Account**",
+        f"Balance `{data['balance']:,.2f}` · Equity `{data['equity']:,.2f} {curr}`",
+        f"Floating `{money(data['profit'], curr)}` · Free margin `{data['free_margin']:,.2f}`",
+        "",
+        f"**{label}:** `{money(st['pnl'], curr)}` ({st['wins']}W · {st['losses']}L)",
+        f"Return on deposits: `{'N/A' if ret is None else f'{ret:+.2f}%'}`",
+        f"Signal win rate (all time): `{sig['win_rate']}%` ({sig['wins']}/{sig['closed']})",
+    ]))

@@ -75,23 +75,14 @@ def _ordered():
 
 def bot_commands():
     """Autocomplete hints for Telegram's command menu."""
-    return [BotCommand(s.name, f"{s.icon} {s.help}"[:256]) for s in _ordered()]
+    return [BotCommand(s.name, f"{s.icon} {s.help}"[:256]) for s in _ordered() if s.listed]
 
 
 def help_text():
-    """The /start guide, generated from the registered commands."""
-    ordered = _ordered()
-    groups = list(GROUPS) + sorted({s.group for s in ordered if s.group not in GROUPS})
-    lines = ["🤵‍♂️ **Trading Butler Online (Full Stack Modular)**\n"]
-    for group in groups:
-        specs = [s for s in ordered if s.group == group and s.listed]
-        if not specs:
-            continue
-        lines.append(f"**{GROUPS.get(group, '▫️')} {group}**")
-        lines += [f"• `{s.usage}` - {s.help}" for s in specs]
-        lines.append("")
-    lines.append("💓 24/7 monitoring is active in this chat.")
-    return "\n".join(lines)
+    """The /start guide, generated from the listed commands."""
+    lines = ["🤵 **Trading Butler**", ""]
+    lines += [f"`/{s.name}` {s.help}" for s in _ordered() if s.listed]
+    return "\n".join(lines + ["", "Tap /menu for buttons."])
 
 
 # ---------------------------------------------------------------- callback buttons

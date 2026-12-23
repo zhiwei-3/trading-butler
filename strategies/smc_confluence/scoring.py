@@ -30,13 +30,6 @@ _FACTOR_TEXT = {
 }
 
 
-def score_label(score):
-    if score >= 80: return "🔥 Very Strong"
-    if score >= 65: return "✅ Strong"
-    if score >= 50: return "⚠️ Moderate"
-    return "❌ Weak"
-
-
 def compute_confluence_score(direction, rsi_val, structure, sweeps, fvg, vol_filter_ok, macd_bias,
                              candle_pattern, divergence, sr_confluence, entry_bullish, macro_aligned):
     W = WEIGHTS
@@ -80,14 +73,6 @@ def compute_confluence_score(direction, rsi_val, structure, sweeps, fvg, vol_fil
     breakdown.append(("Support/Resistance", W["sr_zone"] if sr_confluence else 0, W["sr_zone"]))
 
     return sum(pts for _, pts, _ in breakdown), breakdown
-
-
-def format_confluence_breakdown(score, breakdown):
-    lines = [f"📊 **Confluence Score: {score}/100** ({score_label(score)})"]
-    for label, earned, possible in breakdown:
-        check = "✅" if earned == possible and possible > 0 else ("🟡" if earned > 0 else "❌")
-        lines.append(f"  {check} {label}: `{earned}/{possible}`")
-    return "\n".join(lines)
 
 
 def build_reasons(direction, a, score, breakdown, targets, p):

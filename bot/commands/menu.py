@@ -1,72 +1,63 @@
-# bot/commands/menu.py
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.ext import ContextTypes
 
 from config import ALERT_STATE, TIMEFRAME_PRESETS, save_settings, apply_timeframe_mode
-from strategies import STRATEGY_PRESETS, get_params, reset_runtime, sizing_summary, active_strategies
+from strategies import STRATEGY_PRESETS, reset_runtime, active_strategies
 from bot.registry import command, callback
+from bot.messaging import reply_md, edit_md
+from .general import set_scanner
 
 
-@command("menu", "Interactive Control Dashboard", icon="🎛️", group="Core & Dashboards", usage="/menu", order=1)
+def _button(label, data):
+    return InlineKeyboardButton(label, callback_data=data)
+
+
+@command("menu", "Control panel", icon="🎛️", group="Core & Dashboards", order=1)
 @callback("btn_main_menu")
 async def menu_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    scanner_status = "🔴 OFF" if not ALERT_STATE.get("scanner_enabled") else "🟢 ON"
-    tf_mode = ALERT_STATE.get("timeframe_mode", "scalp").upper()
-    active = active_strategies()
-    strat_name = " + ".join(s.key.replace("_", " ").upper() for s in active) or "NONE"
-    strat_summary = " | ".join(s.summary(get_params(s.key)) for s in active) or "—"
-    schedule = ALERT_STATE.get("strategy_schedule", "off")
-
-    text = (
-        "🎛️ **TRADING BUTLER CONTROL DASHBOARD**\n\n"
-        f"• **Scanner:** `{scanner_status}`\n"
-        f"• **Active Now:** `{strat_name}`\n"
-        f"• **Settings:** `{strat_summary}`\n"
-        f"• **Schedule (UTC):** `{schedule}`\n"
-        f"• **Timeframe Preset:** `{tf_mode}`\n"
-        f"• **Sizing:** `{sizing_summary(active[0].key if active else None)}`\n\n"
-        "Tap a button below for instant quick actions:"
-    )
-    keyboard = [
-        [
-            InlineKeyboardButton("🟢 Scanner ON", callback_data="btn_scanner_on"),
-            InlineKeyboardButton("🔴 Scanner OFF", callback_data="btn_scanner_off"),
-        ],
-        [
-            InlineKeyboardButton("💳 Account", callback_data="btn_account"),
-            InlineKeyboardButton("💼 Positions", callback_data="btn_positions"),
-            InlineKeyboardButton("📓 Journal", callback_data="btn_journal"),
-        ],
-        [
-            InlineKeyboardButton("📊 Gold Chart", callback_data="btn_gold"),
-            InlineKeyboardButton("⚙️ Strategy Selector", callback_data="btn_strat_menu"),
-            InlineKeyboardButton("🕒 Timeframe Selector", callback_data="btn_tf_menu"),
-        ],
-    ]
-    markup = InlineKeyboardMarkup(keyboard)
+    on = ALERT_STATE.get("scanner_enabled")
+    active = " + ".join(s.key.replace("_", " ") for s in active_strategies()) or "none"
+    mode = "off"
+    if ALERT_STATE.get("auto_trade_enabled"):
+        mode = "dry-run" if ALERT_STATE.get("trade_dry_run", True) else "LIVE"
+    text = (f"🎛️ **Trading Butler**\n\n"
+            f"Scanner: `{'on' if on else 'off'}` · Trading: `{mode}`\n"
+            f"Strategy: `{active}` · Timeframe: `{ALERT_STATE.get('timeframe_mode')}`")
+    markup = InlineKeyboardMarkup([
+        [_button("⏸ Pause scanner" if on else "▶️ Start scanner", "btn_scanner"), _button("🩺 Status", "btn_status")],
+        [_button("💼 Positions", "btn_positions"), _button("📓 Journal", "btn_journal"),
+         _button("💳 Account", "btn_account")],
+        [_button("📊 Chart", "btn_gold"), _button("⚙️ Strategy", "btn_strat_menu"),
+         _button("🕒 Timeframe", "btn_tf_menu")],
+    ])
     if update.callback_query:
-        await update.callback_query.edit_message_text(text, reply_markup=markup, parse_mode="Markdown")
+        await edit_md(update.callback_query, text, markup)
     else:
-        await update.message.reply_text(text, reply_markup=markup, parse_mode="Markdown")
+        await reply_md(update.effective_message, text, reply_markup=markup)
+
+
+@callback("btn_scanner")
+async def toggle_scanner(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    set_scanner(context, update.effective_chat.id, not ALERT_STATE.get("scanner_enabled"))
+    await menu_cmd(update, context)
+
+
+async def _picker(update, title, options, prefix):
+    rows = [[_button(label, f"{prefix}{key}")] for key, label in options]
+    rows.append([_button("« Back", "btn_main_menu")])
+    await edit_md(update.callback_query, title, InlineKeyboardMarkup(rows))
 
 
 @callback("btn_strat_menu")
 async def strategy_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if STRATEGY_PRESETS:
-        title = "⚙️ **Select Active Strategy:**"
-        keyboard = [[InlineKeyboardButton(v, callback_data=f"set_strat_{k}")] for k, v in STRATEGY_PRESETS.items()]
-    else:
-        title = "⚙️ **No strategies installed.**\nAdd a package to `strategies/` and restart."
-        keyboard = []
-    keyboard.append([InlineKeyboardButton("« Back to Menu", callback_data="btn_main_menu")])
-    await update.callback_query.edit_message_text(title, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode="Markdown")
+    await _picker(update, "⚙️ **Strategy**", [(k, k.replace("_", " ")) for k in STRATEGY_PRESETS], "set_strat_")
 
 
 @callback("set_strat_", prefix=True)
 async def select_strategy(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    new = update.callback_query.data.replace("set_strat_", "", 1)
-    if new in STRATEGY_PRESETS:
-        ALERT_STATE["active_strategy"] = new
+    key = update.callback_query.data.removeprefix("set_strat_")
+    if key in STRATEGY_PRESETS:
+        ALERT_STATE["active_strategy"] = key
         reset_runtime()
         save_settings()
     await menu_cmd(update, context)
@@ -74,16 +65,12 @@ async def select_strategy(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 @callback("btn_tf_menu")
 async def timeframe_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    keyboard = [[InlineKeyboardButton(v["label"], callback_data=f"set_tf_{k}")] for k, v in TIMEFRAME_PRESETS.items()]
-    keyboard.append([InlineKeyboardButton("« Back to Menu", callback_data="btn_main_menu")])
-    await update.callback_query.edit_message_text("🕒 **Select Timeframe Preset:**",
-                                                  reply_markup=InlineKeyboardMarkup(keyboard), parse_mode="Markdown")
+    await _picker(update, "🕒 **Timeframe**", [(k, v["label"]) for k, v in TIMEFRAME_PRESETS.items()], "set_tf_")
 
 
 @callback("set_tf_", prefix=True)
 async def select_timeframe(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    mode = update.callback_query.data.replace("set_tf_", "", 1)
-    if apply_timeframe_mode(mode):
+    if apply_timeframe_mode(update.callback_query.data.removeprefix("set_tf_")):
         reset_runtime()
         save_settings()
     await menu_cmd(update, context)

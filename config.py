@@ -63,7 +63,7 @@ SCHEMA = (
     Setting("active_strategy", "none"),
     Setting("strategy_schedule", "off", schedule_text, ("schedule", "sessions"),
             "Strategy Schedule (UTC)", "Scanner"),
-    Setting("setup_forming_enabled", True, boolean),
+    Setting("setup_forming_enabled", True, boolean, ("watchlist",), "Early Heads-ups", "Scanner"),
     Setting("broker_utc_offset_hours", None),
     Setting("heartbeat_enabled", False, boolean),
     Setting("heartbeat_interval_hours", 1, num(0.01, 168)),

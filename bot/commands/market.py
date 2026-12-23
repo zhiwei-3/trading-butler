@@ -10,10 +10,9 @@ from analysis import ALL
 from bot.registry import command, callback
 from bot.messaging import fit_lines
 from core.db import get_recent_trades_for_chart
-from core.mt5 import get_gold_symbol, get_tick, get_broker_utc_offset_seconds
+from core.mt5 import get_gold_symbol, get_broker_utc_offset_seconds
 from core.news_engine import fetch_economic_events
 from core.evaluator import analyze_market
-from core.guards.spread import pips_of_spread
 from charts import generate_chart_snapshot
 from strategies import active_strategies, get_params, active_entries
 
@@ -172,30 +171,6 @@ async def news_calendar_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 # ---------------------------------------------------------------- market snapshots
 
-@command("spread", "Check Spread & Guard Status", icon="📏", group="Market Analysis", order=2)
-async def spread_check_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    symbol = await asyncio.to_thread(get_gold_symbol)
-    if not symbol:
-        await update.effective_message.reply_text("❌ MT5 Gold symbol not found.")
-        return
-    tick = await asyncio.to_thread(get_tick, symbol)
-    if not tick:
-        await update.effective_message.reply_text("❌ Unable to fetch live tick data.")
-        return
-
-    bid, ask = round(tick.bid, 2), round(tick.ask, 2)
-    spread_pips = pips_of_spread(tick)
-    status_msg = "🟢 NORMAL" if spread_pips <= ALERT_STATE["max_allowed_spread_pips"] else "⚠️ HIGH (SCANNER PAUSED)"
-
-    reply = (
-        f"📊 **XAUUSD SPREAD CHECK**\n\n"
-        f"• **Bid:** `${bid}` | **Ask:** `${ask}`\n"
-        f"• **Spread:** `{spread_pips} pips` (Limit: `{ALERT_STATE['max_allowed_spread_pips']} pips`)\n"
-        f"• **Status:** {status_msg}"
-    )
-    await update.effective_message.reply_text(reply, parse_mode="Markdown")
-
-
 @command("gold", "Real-Time Chart & Analysis", icon="📊", group="Market Analysis", order=1)
 @callback("btn_gold")
 async def gold_snapshot(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -251,33 +226,7 @@ async def gold_snapshot(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.effective_message.reply_text(caption, parse_mode="Markdown")
 
 
-@command("session", "Market Session Clock", icon="🕒", group="Market Analysis", order=4)
-async def market_session(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    now_utc = datetime.now(timezone.utc)
-    ch = now_utc.hour
-    now_local = now_utc.astimezone()
-
-    sydney = (22 <= ch or ch < 7)
-    tokyo = (0 <= ch < 9)
-    london = (8 <= ch < 17)
-    ny = (13 <= ch < 22)
-
-    london_ny_overlap = london and ny
-    asian_session = tokyo or sydney
-
-    reply = (
-        f"🕒 **GLOBAL MARKET SESSIONS** (UTC `{now_utc.strftime('%H:%M')}` · Local `{now_local.strftime('%H:%M %Z')}`)\n\n"
-        f"🇦🇺 **Sydney:** {'OPEN 🟢' if sydney else 'CLOSED 🔴'}\n"
-        f"🇯🇵 **Tokyo (Asian):** {'OPEN 🟢' if tokyo else 'CLOSED 🔴'}\n"
-        f"🇬🇧 **London:** {'OPEN 🟢' if london else 'CLOSED 🔴'}\n"
-        f"🇺🇸 **New York:** {'OPEN 🟢' if ny else 'CLOSED 🔴'}\n\n"
-        f"{'⚡ **HIGH VOLATILITY OVERLAP! (London + NY)**' if london_ny_overlap else ''}"
-        f"{'😴 **ASIAN CONSOLIDATION PHASE (Low Volatility for Gold)**' if asian_session and not (london or ny) else ''}"
-    )
-    await update.effective_message.reply_text(reply, parse_mode="Markdown")
-
-
-@command("diagnose", "Live Signal Diagnostic Check", icon="🔍", group="Market Analysis", order=5)
+@command("diagnose", "Live Signal Diagnostic Check", icon="🔍", group="Market Analysis", order=5, listed=False)
 async def diagnose_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     symbol = await asyncio.to_thread(get_gold_symbol)
     analysis = await asyncio.to_thread(analyze_market, symbol, ALL) if symbol else None

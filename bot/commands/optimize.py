@@ -661,7 +661,7 @@ async def _optimize_run(update: Update, args, chat_id):
 
 # ---------------------------------------------------------------- dispatcher
 
-@command("optimize", "Parameter Optimization Sweep", icon="⚡", group="Testing & Utility", usage="/optimize [days] [mode] [axes]", order=2)
+@command("optimize", "Parameter Optimization Sweep", icon="⚡", group="Testing & Utility", usage="/optimize [days] [mode] [axes]", order=2, listed=False)
 async def optimize_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     args = context.args
     chat_id = update.effective_chat.id
