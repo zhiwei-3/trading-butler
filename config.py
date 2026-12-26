@@ -127,6 +127,10 @@ SCHEMA = (
             "Mins After", "News Blockade", "m"),
     Setting("news_blockade_impacts", ["high"], choice_list("high", "medium", "low", "holiday"),
             ("news_impact", "news_level", "news_impacts"), "Impact Levels", "News Blockade"),
+    Setting("news_autoclose_enabled", True, boolean, ("news_close", "news_autoclose"),
+            "Auto-Close Before News", "News Blockade"),
+    Setting("news_autoclose_mins_before", 10, num(1, 120, integer=True), ("news_close_mins",),
+            "Auto-Close Mins Before", "News Blockade", "m"),
 
     # ---- chart markup (SMC overlays on candle charts)
     Setting("chart_markup", ["bos", "choch", "swings", "sweeps", "fvg", "eq"],

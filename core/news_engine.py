@@ -321,3 +321,21 @@ async def check_news_blockade():
             return True, reason
 
     return False, ""
+
+
+async def high_impact_within(minutes):
+    """(feed_ok, description) for a HIGH impact USD release due within `minutes`.
+    feed_ok=False means the calendar is unavailable, so we don't know."""
+    events = await fetch_economic_events(impact_level="high", currency="USD")
+    if events is None:
+        return False, None
+
+    now = datetime.now(timezone.utc)
+    for ev in events:
+        try:
+            event_dt = datetime.fromisoformat(ev.get("date", "").replace("Z", "+00:00")).astimezone(timezone.utc)
+        except (ValueError, TypeError):
+            continue
+        if timedelta(0) <= event_dt - now <= timedelta(minutes=minutes):
+            return True, f"{ev.get('title', 'USD News Event')} @ {event_dt.astimezone():%H:%M}"
+    return True, None
