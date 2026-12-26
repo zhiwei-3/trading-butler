@@ -5,7 +5,7 @@ import logsetup  # noqa: F401  MUST stay the first import: configures file-only 
 import logging
 import platform
 from telegram import Update
-from telegram.error import BadRequest, NetworkError, TimedOut
+from telegram.error import BadRequest, NetworkError, TelegramError, TimedOut
 from telegram.ext import Application, ContextTypes
 from config import TELEGRAM_TOKEN, USER_ID, ALERT_STATE
 from core.db import init_db
@@ -54,9 +54,30 @@ async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE) -> N
     logging.error(f"Unhandled exception ({kv(**ctx) or 'no update context'}):", exc_info=err)
 
 
+BOT_ABOUT = ("XAUUSD assistant for MetaTrader 5: signals, charts, journal, "
+             "backtests and optional auto-trading.")
+
+BOT_DESCRIPTION = (
+    "Private XAUUSD (gold) trading bot on MetaTrader 5.\n\n"
+    "• Scheduled strategy signals with charts and reasoning\n"
+    "• Auto-trading: off, dry-run or live\n"
+    "• News, spread, cooldown and daily-loss guards\n"
+    "• Positions, journal and account results\n"
+    "• Backtests and parameter sweeps\n\n"
+    "Owner access only. Trading carries risk of loss. Not financial advice.\n\n"
+    "Send /menu to start."
+)
+
+
 async def post_init_setup(application: Application) -> None:
-    """Registers bot command auto-completion hints in the Telegram UI."""
-    await application.bot.set_my_commands(bot_commands())
+    """Syncs the command list, About and Description shown in Telegram."""
+    bot = application.bot
+    await bot.set_my_commands(bot_commands())
+    try:
+        await bot.set_my_short_description(BOT_ABOUT)
+        await bot.set_my_description(BOT_DESCRIPTION)
+    except TelegramError as e:      # cosmetic: never block startup
+        logging.warning(f"Could not update bot profile text: {e}")
 
 
 async def post_shutdown_log(application: Application) -> None:
