@@ -1,39 +1,113 @@
-# news_engine.py
+# core/news_engine.py
+"""USD economic calendar: ForexFactory feed (live guards), TradingView range feed (display only),
+unconditional XAUUSD relevance filter, bias, warnings, blockade, and auto-close window."""
+
 import re
+import json
+import time
 import logging
 import asyncio
-import json
 import subprocess
-import requests
 from datetime import datetime, timezone, timedelta
+from urllib.parse import urlencode
+import requests
 from config import ALERT_STATE
 
-# In-Memory Cache & State Variables
+_FF_URL = "https://nfs.faireconomy.media/ff_calendar_thisweek.json"
+_TV_URL = "https://economic-calendar.tradingview.com/events"
+
+_HEADERS = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                  "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+    "Accept": "application/json",
+}
+_TV_HEADERS = {**_HEADERS, "Origin": "https://www.tradingview.com"}
+_TV_IMPACT = {1: "high", 0: "medium", -1: "low"}
+
 _NEWS_CACHE = None
 _LAST_FETCH_TIME = None
+_TV_CACHE = {}          # url -> (monotonic time, filtered events)
 _CACHE_DURATION = timedelta(minutes=10)
-_ANNOUNCED_RESULTS = {}   # event_key -> added_at (UTC). Dict (not set) so it can be pruned by age.
-_RESULT_TTL = timedelta(days=8)
+_TV_CACHE_TTL_S = int(_CACHE_DURATION.total_seconds())
 _FAILED_COOLDOWN = timedelta(seconds=60)
-_CENTRAL_BANK_RE = re.compile(r"\bFOMC\b|FEDERAL FUNDS|\bFED (CHAIR|FUNDS)|INTEREST RATE|RATE (DECISION|STATEMENT)")
+_WARNED_TTL = timedelta(days=8)
 
-def _fetch_via_curl(url):
-    """Fallback fetcher using native system curl to bypass Python OpenSSL TLS blocks."""
+
+# ---------------------------------------------------------------- XAUUSD relevance filter
+
+# Explicit noise stripped before any keyword match (auctions, energy, housing, trade, holidays).
+_NOISE_RE = re.compile(
+    r"\b(?:AUCTION|BID-TO-COVER|ALLOTTED|MORTGAGE|OIL|CRUDE|NATURAL\s+GAS|GASOLINE|"
+    r"DISTILLATE|PETROLEUM|REFINERY|BAKER\s+HUGHES|API|EIA|INVENTORIES|WHOLESALE|"
+    r"HOUSING|HOME\s+SALES|BUILDING\s+PERMITS|CONSTRUCTION|HPI|S&P/CS|TRADE\s+BALANCE|"
+    r"EXPORT\s+PRICE|IMPORT\s+PRICE|CHALLENGER|NFIB|LEADING\s+INDEX|BUDGET|"
+    r"CONSUMER\s+CREDIT|FACTORY\s+ORDERS|REDBOOK|RCM/TIPP|BANK\s+HOLIDAY|"
+    r"PRODUCTIVITY|FOMC\s+MEMBER)\b"
+)
+# Checked before Tier 1 so ADP / Minutes don't get promoted to auto-close triggers.
+_TIER2_FIRST_RE = re.compile(r"\b(?:ADP|FOMC\s+(?:MEETING\s+)?MINUTES)\b")
+# Tier 1: primary XAUUSD shock events (used for auto-close window).
+_TIER1_RE = re.compile(
+    r"\b(?:FEDERAL\s+FUNDS\s+RATE|FED(?:ERAL)?\s+(?:RESERVE\s+)?INTEREST\s+RATE|"
+    r"INTEREST\s+RATE\s+DECISION|"
+    r"FOMC\s+(?:STATEMENT|PRESS\s+CONFERENCE|ECONOMIC\s+PROJECTIONS|RATE\s+DECISION)|"
+    r"(?:CORE\s+)?CPI|CONSUMER\s+PRICE\s+INDEX|(?:CORE\s+)?INFLATION\s+RATE|"
+    r"(?:CORE\s+)?PCE|PERSONAL\s+CONSUMPTION\s+EXPENDITURES?|"
+    r"NFP|NON[- ]?FARM\s+(?:EMPLOYMENT|PAYROLLS?))\b"
+)
+# Tier 2: secondary USD movers worth warning/blocking/displaying for gold.
+_TIER2_RE = re.compile(
+    r"\b(?:UNEMPLOYMENT\s+RATE|AVERAGE\s+HOURLY\s+EARNINGS|EMPLOYMENT\s+COST|"
+    r"(?:INITIAL\s+JOBLESS|UNEMPLOYMENT)\s+CLAIMS|"
+    r"(?:CORE\s+)?PPI|PRODUCER\s+PRICE\s+INDEX|"
+    r"(?:CORE\s+)?RETAIL\s+SALES|GDP|"
+    r"ISM\s+(?:MANUFACTURING|SERVICES|NON-MANUFACTURING)|"
+    r"FLASH\s+(?:MANUFACTURING|SERVICES)\s+PMI|"
+    r"JOLTS|JOB\s+OPENINGS|CONSUMER\s+CONFIDENCE|CONSUMER\s+SENTIMENT|"
+    r"FED(?:ERAL)?\s+CHAIR|WARSH|JACKSON\s+HOLE|TESTIMONY|TESTIFIES)\b"
+)
+
+
+def xauusd_tier(title):
+    """0 = irrelevant noise, 1 = core XAUUSD mover (auto-close), 2 = secondary gold mover."""
+    t = str(title or "").upper()
+    if not t or _NOISE_RE.search(t):
+        return 0
+    if _TIER2_FIRST_RE.search(t):
+        return 2
+    if _TIER1_RE.search(t):
+        return 1
+    if _TIER2_RE.search(t):
+        return 2
+    return 0
+
+
+def is_xauusd_event(ev, max_tier=2):
+    tier = xauusd_tier(ev.get("title", ""))
+    return 0 < tier <= max_tier
+
+
+def filter_xauusd_events(events, max_tier=2):
+    """Return events affecting XAUUSD up to max_tier (preserves None on feed outage)."""
+    if events is None:
+        return None
+    return [ev for ev in events if is_xauusd_event(ev, max_tier=max_tier)]
+
+
+# ---------------------------------------------------------------- shared fetching
+
+def _fetch_via_curl(url, headers=None, timeout=8):
+    """Fallback fetcher using system curl to get past Python TLS blocks."""
     try:
-        cmd = [
-            "curl", "-s", "-L",
-            "--max-time", "8",
-            "-H", "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
-            "-H", "Accept: application/json",
-            url
-        ]
-        result = subprocess.run(cmd, capture_output=True, text=True, check=True)
-        raw_text = (result.stdout or "").strip()
-
-        # Validate that response is non-empty and starts with valid JSON characters
-        if raw_text and raw_text.startswith(("{", "[")):
-            return json.loads(raw_text)
-        
+        cmd = ["curl", "-s", "-f", "-L", "--max-time", str(timeout)]
+        for k, v in (headers or _HEADERS).items():
+            cmd += ["-H", f"{k}: {v}"]
+        result = subprocess.run(
+            cmd + [url], capture_output=True, text=True, encoding="utf-8", check=True
+        )
+        raw = (result.stdout or "").strip()
+        if raw.startswith(("{", "[")):
+            return json.loads(raw)
         logging.warning("⚠️ curl fallback returned empty or non-JSON response from calendar API.")
     except json.JSONDecodeError as e:
         logging.warning(f"⚠️ Failed to parse calendar JSON from curl output: {e}")
@@ -42,300 +116,228 @@ def _fetch_via_curl(url):
     return None
 
 
+def _get_json(url, headers=None, timeout=8, label="Calendar"):
+    """BLOCKING. Fetch JSON via requests, falling back to system curl."""
+    hdrs = headers or _HEADERS
+    try:
+        resp = requests.get(url, headers=hdrs, timeout=timeout)
+        resp.raise_for_status()
+        return resp.json()
+    except Exception as e:
+        logging.warning(f"{label} request failed ({e}). Attempting curl fallback...")
+    return _fetch_via_curl(url, headers=hdrs, timeout=timeout)
+
+
+# ---------------------------------------------------------------- ForexFactory (live guards)
+
 def _fetch_calendar_sync():
-    """Synchronous HTTP fetcher with curl fallback, retry cooldown, and 10-minute caching."""
+    """BLOCKING. 10-minute cache, 60 s retry throttle, stale copy served on failure."""
     global _NEWS_CACHE, _LAST_FETCH_TIME
     now = datetime.now(timezone.utc)
 
-    # 1. Fresh cache (10 minutes)
-    if _NEWS_CACHE is not None and _LAST_FETCH_TIME and (now - _LAST_FETCH_TIME) < _CACHE_DURATION:
+    if _NEWS_CACHE is not None and _LAST_FETCH_TIME and now - _LAST_FETCH_TIME < _CACHE_DURATION:
+        return _NEWS_CACHE
+    if _LAST_FETCH_TIME and now - _LAST_FETCH_TIME < _FAILED_COOLDOWN:
         return _NEWS_CACHE
 
-    # 2. Retry throttle: we only get here if the cache is empty/stale, so a recent attempt means it failed.
-    #    Applies WITH or WITHOUT a stale cache (serve the stale copy instead of hammering the feed).
-    if _LAST_FETCH_TIME and (now - _LAST_FETCH_TIME) < _FAILED_COOLDOWN:
-        return _NEWS_CACHE
-
-    url = "https://nfs.faireconomy.media/ff_calendar_thisweek.json"
-    headers = {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
-        "Accept": "application/json",
-    }
-
-    data = None
-    try:
-        resp = requests.get(url, headers=headers, timeout=5)
-        if resp.status_code == 200:
-            data = resp.json()
-    except Exception as e:
-        logging.warning(f"Primary requests fetch failed ({e}). Attempting curl fallback...")
-
-    if not data:
-        data = _fetch_via_curl(url)
-
+    data = _get_json(_FF_URL, _HEADERS, timeout=5, label="ForexFactory calendar")
     _LAST_FETCH_TIME = now          # stamp every attempt so failures are throttled too
-
-    if data:
+    if isinstance(data, list) and data:
         _NEWS_CACHE = data
     return _NEWS_CACHE
 
 
-async def fetch_economic_events(impact_level="high", currency="USD"):
-    """Asynchronous fetcher returning filtered economic events or None on failure."""
+async def fetch_economic_events(impact_level="high", currency="USD", max_tier=2):
+    """XAUUSD-relevant events only, or None if the calendar is unavailable."""
     calendar = await asyncio.to_thread(_fetch_calendar_sync)
     if calendar is None:
         return None
-
-    target_impact = str(impact_level).strip().lower()
-    target_currency = str(currency).strip().upper()
-
-    filtered_events = []
-    for ev in calendar:
-        ev_country = str(ev.get("country", "")).strip().upper()
-        ev_impact = str(ev.get("impact", "")).strip().lower()
-
-        currency_match = (target_currency == "ALL" or ev_country == target_currency)
-        impact_match = (target_impact == "all" or ev_impact == target_impact)
-
-        if currency_match and impact_match:
-            filtered_events.append(ev)
-
-    return filtered_events
+    impact = str(impact_level).strip().lower()
+    currency = str(currency).strip().upper()
+    events = [
+        ev for ev in calendar
+        if (currency == "ALL" or str(ev.get("country", "")).strip().upper() == currency)
+        and (impact == "all" or str(ev.get("impact", "")).strip().lower() == impact)
+    ]
+    return filter_xauusd_events(events, max_tier=max_tier)
 
 
-def _to_num(v):
-    """
-    Parses ForexFactory-style numeric strings ('3.1%', '250K', '-0.2', 'N/A') into
-    floats.
+# ---------------------------------------------------------------- TradingView (display only)
 
-    BUGFIX: generate_xauusd_news_insight used to compare these fields as raw
-    strings (`actual < forecast`), which is lexicographic, not numeric — e.g.
-    "10.0" < "9.0" evaluates True. Every directional call for CPI/NFP/etc. was
-    potentially wrong. Returns None (rather than raising) for missing/"N/A"
-    values so callers can fall back to the neutral message.
-    """
+def _tv_value(ev, key):
+    v = ev.get(key)
     if v is None:
+        return ""
+    return f"{v}{ev.get('scale') or ''}{'%' if ev.get('unit') == '%' else ''}"
+
+
+def fetch_range(start, end):
+    """BLOCKING. Aware datetimes -> XAUUSD-relevant USD events shaped like ForexFactory
+    (unofficial TradingView endpoint, display only), or None on failure."""
+    fmt = "%Y-%m-%dT%H:%M:%S.000Z"
+    url = _TV_URL + "?" + urlencode({
+        "from": start.astimezone(timezone.utc).strftime(fmt),
+        "to": end.astimezone(timezone.utc).strftime(fmt),
+        "countries": "US",
+    })
+    now_mono = time.monotonic()
+    hit = _TV_CACHE.get(url)
+    if hit and now_mono - hit[0] < _TV_CACHE_TTL_S:
+        return hit[1]
+
+    data = _get_json(url, _TV_HEADERS, timeout=8, label="TradingView calendar")
+    if not isinstance(data, dict) or not isinstance(data.get("result"), list):
         return None
-    s = str(v).strip().replace("%", "").replace(",", "")
-    if not s or s.upper() in ("N/A", "NA"):
+
+    events = filter_xauusd_events([{
+        "title": ev.get("title", "N/A"),
+        "country": "USD",
+        "date": ev.get("date", ""),
+        "impact": _TV_IMPACT.get(ev.get("importance"), "low"),
+        "forecast": _tv_value(ev, "forecast"),
+        "previous": _tv_value(ev, "previous"),
+        "actual": _tv_value(ev, "actual"),
+    } for ev in data["result"]], max_tier=2)
+
+    for k in [k for k, (ts, _) in _TV_CACHE.items() if now_mono - ts >= _TV_CACHE_TTL_S]:
+        del _TV_CACHE[k]
+    _TV_CACHE[url] = (now_mono, events)
+    return events
+
+
+def _event_time(ev):
+    """Event time in UTC, or None if unparseable."""
+    try:
+        return datetime.fromisoformat(ev.get("date", "").replace("Z", "+00:00")).astimezone(timezone.utc)
+    except (ValueError, TypeError, AttributeError):
         return None
+
+
+# ---------------------------------------------------------------- XAUUSD bias
+
+# (pattern, effect on GOLD of a HIGHER number, category). First match wins.
+_RULES = (
+    (r"UNEMPLOYMENT|JOBLESS", +1, "Labour weakness"),
+    (r"EMPLOYMENT COST|HOURLY EARNINGS", -1, "Wage inflation"),
+    (r"CPI|PPI|PCE|PRICE INDEX|PRICES|INFLATION", -1, "Inflation"),
+    (r"NON[- ]?FARM\s+(?:EMPLOYMENT|PAYROLLS?)|NFP|ADP|EMPLOYMENT CHANGE|JOLTS|JOB OPENINGS", -1, "Jobs"),
+    (r"FEDERAL\s+FUNDS\s+RATE|FED(?:ERAL)?\s+(?:RESERVE\s+)?INTEREST\s+RATE|INTEREST\s+RATE\s+DECISION", -1, "Fed rate"),
+    (r"RETAIL SALES|GDP|PMI|DURABLE GOODS|CONSUMER CONFIDENCE|CONSUMER SENTIMENT|"
+     r"EMPIRE STATE|PHILLY FED|INDUSTRIAL PRODUCTION|HOME SALES", -1, "Growth"),
+)
+_TALK_RE = re.compile(r"SPEAKS|MINUTES|TESTIMONY|TESTIFIES|PRESS CONFERENCE|STATEMENT|PROJECTIONS")
+_MULT = {"K": 1e3, "M": 1e6, "B": 1e9, "T": 1e12}
+_LABEL = {1: "📈 Bullish gold", -1: "📉 Bearish gold", 0: "⚖️ Neutral"}
+
+
+def _to_num(value):
+    s = str(value or "").strip().upper().replace("%", "").replace(",", "").lstrip("<>")
     mult = 1.0
-    if s[-1].upper() in ("K", "M", "B"):
-        mult = {"K": 1e3, "M": 1e6, "B": 1e9}[s[-1].upper()]
-        s = s[:-1]
+    if s and s[-1] in _MULT:
+        mult, s = _MULT[s[-1]], s[:-1]
     try:
         return float(s) * mult
     except ValueError:
         return None
 
 
-def generate_xauusd_news_insight(event_title: str, forecast: str, previous: str, actual: str = None) -> str:
-    """
-    Generates directional and volatility insights for XAUUSD based on economic metrics.
-    """
-    title_upper = event_title.upper()
-    actual_n = _to_num(actual)
-    forecast_n = _to_num(forecast)
+def generate_xauusd_news_insight(title, forecast, previous):
+    """Pre-release lean plus what a beat or a miss would mean for gold."""
+    t = title.upper()
+    rule = None if _TALK_RE.search(t) else next(
+        ((sign, cat) for pattern, sign, cat in _RULES if re.search(pattern, t)), None)
+    if rule is None:
+        return "⚡ No numeric bias. Expect volatility and wait for price to pick a direction."
 
-    if actual_n is not None and forecast_n is not None and actual_n == forecast_n:
-        return "⚖️ **Neutral XAUUSD** (Actual in line with forecast — expect muted, two-way volatility.)"
+    sign, category = rule
+    f, p = _to_num(forecast), _to_num(previous)
+    lines = []
+    if f is not None and p is not None:
+        lean = sign * ((f > p) - (f < p))
+        lines.append(f"Pre-release lean: {_LABEL[lean]} (forecast {forecast} vs previous {previous}; "
+                     f"weak, often priced in)")
+    ref = forecast if f is not None else previous if p is not None else None
+    if ref is not None:
+        lines.append(f"• Above {ref} → {_LABEL[sign]}")
+        lines.append(f"• Below {ref} → {_LABEL[-sign]}")
+    return "\n".join(lines) or f"{category}: no forecast or previous value yet."
 
-    # 1. Inflation & Growth (CPI, PPI, PCE, GDP, Retail Sales)
-    if any(k in title_upper for k in ["CPI", "PPI", "PCE", "GDP", "RETAIL SALES"]):
-        if actual_n is not None and forecast_n is not None:
-            return "📈 **Bullish XAUUSD** (Lower inflation/growth weakens USD)" if actual_n < forecast_n else "📉 **Bearish XAUUSD** (Higher inflation/growth strengthens USD)"
-        return "💡 *Higher actual figures strengthen USD (Bearish Gold); lower figures weaken USD (Bullish Gold).*"
 
-    # 2. Unemployment Claims & Unemployment Rate
-    elif "UNEMPLOYMENT" in title_upper:
-        if actual_n is not None and forecast_n is not None:
-            return "📈 **Bullish XAUUSD** (Higher unemployment hurts USD)" if actual_n > forecast_n else "📉 **Bearish XAUUSD** (Lower unemployment supports USD)"
-        return "💡 *Higher unemployment weakens USD (Bullish Gold).* "
-
-    # 3. Employment Data (NFP, Non-Farm, ADP, Employment Change)
-    elif any(k in title_upper for k in ["NFP", "NON-FARM", "EMPLOYMENT", "ADP"]):
-        if actual_n is not None and forecast_n is not None:
-            return "📈 **Bullish XAUUSD** (Weaker labor market weakens USD)" if actual_n < forecast_n else "📉 **Bearish XAUUSD** (Strong labor market boosts USD)"
-        return "💡 *Strong job growth boosts Fed rate hike expectations (Bearish Gold).* "
-
-    # 4. Central Bank Rates (FOMC, Federal Funds Rate)
-    elif _CENTRAL_BANK_RE.search(title_upper):
-        return "⚡ **High Volatility Risk!** Rate hikes/hawkish stance = Bearish Gold 📉; Rate cuts/dovish stance = Bullish Gold 📈."
-
-    return "💡 *High market volatility expected upon release.*"
-
+# ---------------------------------------------------------------- warnings, blockade, auto-close
 
 def _clean_val(val):
-    """Formats missing or blank JSON values cleanly."""
-    if not val or str(val).strip() == "":
-        return "N/A"
-    return str(val).strip()
+    return str(val or "").strip() or "N/A"
+
+
+def _configured_impacts():
+    return [i.lower() for i in ALERT_STATE.get("news_blockade_impacts", ["high"])]
 
 
 async def upcoming_news_warnings():
-    """
-    Pre-event heads-up messages (~30 minutes before a configured-impact release), each returned exactly once,
-    with forecast, previous and the XAUUSD insight. Returns a list of Telegram-Markdown strings.
-    """
-    target_impacts = [imp.lower() for imp in ALERT_STATE.get("news_blockade_impacts", ["high"])]
-    all_events = await fetch_economic_events(impact_level="all", currency="USD")
-    if not all_events:
-        return []
-
-    events = [ev for ev in all_events if str(ev.get("impact", "")).strip().lower() in target_impacts]
+    """Telegram messages for XAUUSD-relevant releases ~30 min away, each returned once."""
+    events = await fetch_economic_events(impact_level="all", currency="USD")
     if not events:
         return []
 
-    now_utc = datetime.now(timezone.utc)
+    impacts = _configured_impacts()
+    now = datetime.now(timezone.utc)
     warned = ALERT_STATE["news_warned_events"]
-    cutoff = now_utc - _RESULT_TTL
-    for k in [k for k, t in warned.items() if t < cutoff]:
+    for k in [k for k, t in warned.items() if t < now - _WARNED_TTL]:
         del warned[k]
 
     out = []
     for ev in events:
-        event_title = ev.get("title", "USD Economic Event")
-        raw_date = ev.get("date", "")
-        try:
-            event_dt = datetime.fromisoformat(raw_date.replace("Z", "+00:00")).astimezone(timezone.utc)
-        except (ValueError, TypeError):
+        impact = str(ev.get("impact", "")).strip().lower()
+        event_dt = _event_time(ev)
+        if impact not in impacts or event_dt is None:
             continue
-
-        time_diff = (event_dt - now_utc).total_seconds() / 60.0
-        warn_key = f"{event_title}|{raw_date}"
-        if not (25 <= time_diff <= 35) or warn_key in warned:
+        title = ev.get("title", "USD Economic Event")
+        key = f"{title}|{ev.get('date', '')}"
+        if not 25 <= (event_dt - now).total_seconds() / 60 <= 35 or key in warned:
             continue
-        warned[warn_key] = now_utc
+        warned[key] = now
 
-        dt_local = event_dt.astimezone()
-        tz_label = dt_local.strftime("%Z") or "Local"
-        time_str = f"{dt_local.strftime('%H:%M')} {tz_label} ({event_dt.strftime('%H:%M UTC')})"
-
-        forecast = _clean_val(ev.get("forecast"))
-        previous = _clean_val(ev.get("previous"))
-        insight = generate_xauusd_news_insight(event_title, forecast, previous)
-        impact_badge = str(ev.get("impact", "")).upper()
+        local = event_dt.astimezone()
+        forecast, previous = _clean_val(ev.get("forecast")), _clean_val(ev.get("previous"))
         out.append(
-            f"🚨 **{impact_badge} IMPACT NEWS HEADS-UP** 🚨\n\n"
-            f"• **Event:** `{event_title}`\n"
-            f"• **Time:** `{time_str}` (~30 mins away)\n"
+            f"🚨 **{impact.upper()} IMPACT NEWS HEADS-UP** 🚨\n\n"
+            f"• **Event:** `{title}`\n"
+            f"• **Time:** `{local:%H:%M %Z} ({event_dt:%H:%M} UTC)` (~30 mins away)\n"
             f"• **Forecast:** `{forecast}` | **Previous:** `{previous}`\n\n"
-            f"📊 **XAUUSD Macro Insight:**\n{insight}\n\n"
+            f"📊 **XAUUSD Macro Insight:**\n{generate_xauusd_news_insight(title, forecast, previous)}\n\n"
             f"🛡️ *Scanner will auto-pause during release. Tighten SL or lock profits.*"
         )
     return out
 
 
-async def news_results_to_announce():
-    """
-    Newly published `actual` results (within an hour of release) for configured impacts, each returned
-    exactly once, with live XAUUSD outcome analysis. Returns a list of Telegram-Markdown strings.
-    """
-    global _ANNOUNCED_RESULTS
-    target_impacts = [imp.lower() for imp in ALERT_STATE.get("news_blockade_impacts", ["high"])]
-    all_events = await fetch_economic_events(impact_level="all", currency="USD")
-    if not all_events:
-        return []
-
-    events = [ev for ev in all_events if str(ev.get("impact", "")).strip().lower() in target_impacts]
-    if not events:
-        return []
-
-    now_utc = datetime.now(timezone.utc)
-    cutoff = now_utc - _RESULT_TTL
-    _ANNOUNCED_RESULTS = {k: t for k, t in _ANNOUNCED_RESULTS.items() if t >= cutoff}
-
-    out = []
-    for ev in events:
-        actual = ev.get("actual")
-        if not actual or str(actual).strip() == "":
-            continue
-
-        event_title = ev.get("title", "USD News Event")
-        raw_date = ev.get("date", "")
-        event_key = f"RESULT|{event_title}|{raw_date}"
-        if event_key in _ANNOUNCED_RESULTS:
-            continue
-        try:
-            event_dt = datetime.fromisoformat(raw_date.replace("Z", "+00:00")).astimezone(timezone.utc)
-        except (ValueError, TypeError):
-            continue
-
-        minutes_since_release = (now_utc - event_dt).total_seconds() / 60.0
-        if not (0 <= minutes_since_release <= 60):
-            continue
-        _ANNOUNCED_RESULTS[event_key] = now_utc
-
-        forecast = _clean_val(ev.get("forecast"))
-        previous = _clean_val(ev.get("previous"))
-        actual_str = _clean_val(actual)
-        outcome_insight = generate_xauusd_news_insight(event_title, forecast, previous, actual=actual_str)
-        out.append(
-            f"📊 **ECONOMIC NEWS RESULT DISPATCH** 📊\n\n"
-            f"• **Event:** `{event_title}`\n"
-            f"• **Actual:** `{actual_str}`\n"
-            f"• **Forecast:** `{forecast}` | **Previous:** `{previous}`\n\n"
-            f"⚡ **XAUUSD Market Impact:**\n{outcome_insight}\n\n"
-            f"🔎 *Monitor MT5 price structure for post-news momentum or mean-reversion signals.*"
-        )
-    return out
-
-
 async def check_news_blockade():
-    """
-    Checks if current UTC time falls within the configured blackout window.
-    Returns: (is_blocked: bool, reason_string: str)
-    """
+    """(is_blocked, reason) for the configured blackout window."""
     if not ALERT_STATE.get("news_blockade_enabled", True):
         return False, ""
-
-    target_impacts = [imp.lower() for imp in ALERT_STATE.get("news_blockade_impacts", ["high"])]
-    mins_before = ALERT_STATE.get("news_blockade_mins_before", 30)
-    mins_after = ALERT_STATE.get("news_blockade_mins_after", 15)
-
     events = await fetch_economic_events(impact_level="all", currency="USD")
-    if not events:
-        return False, ""
 
-    now_utc = datetime.now(timezone.utc)
+    impacts = _configured_impacts()
+    before = timedelta(minutes=ALERT_STATE.get("news_blockade_mins_before", 30))
+    after = timedelta(minutes=ALERT_STATE.get("news_blockade_mins_after", 30))
+    now = datetime.now(timezone.utc)
 
-    for ev in events:
-        ev_impact = str(ev.get("impact", "")).strip().lower()
-        if ev_impact not in target_impacts:
-            continue
-
-        raw_date = ev.get("date", "")
-        try:
-            clean_date = raw_date.replace("Z", "+00:00")
-            event_dt = datetime.fromisoformat(clean_date).astimezone(timezone.utc)
-        except (ValueError, TypeError):
-            continue
-
-        block_start = event_dt - timedelta(minutes=mins_before)
-        block_end = event_dt + timedelta(minutes=mins_after)
-
-        if block_start <= now_utc <= block_end:
+    for ev in events or []:
+        impact = str(ev.get("impact", "")).strip().lower()
+        event_dt = _event_time(ev)
+        if impact in impacts and event_dt and event_dt - before <= now <= event_dt + after:
             title = ev.get("title", "USD News Event")
-            event_time_str = event_dt.astimezone().strftime("%H:%M %Z")
-            reason = f"{ev_impact.upper()} Impact: {title} @ {event_time_str}"
-            return True, reason
-
+            return True, f"{impact.upper()} Impact: {title} @ {event_dt.astimezone():%H:%M %Z}"
     return False, ""
 
 
 async def high_impact_within(minutes):
-    """(feed_ok, description) for a HIGH impact USD release due within `minutes`.
-    feed_ok=False means the calendar is unavailable, so we don't know."""
-    events = await fetch_economic_events(impact_level="high", currency="USD")
+    """(feed_ok, description) for a Tier-1 XAUUSD HIGH-impact release due within `minutes`."""
+    events = await fetch_economic_events(impact_level="high", currency="USD", max_tier=1)
     if events is None:
         return False, None
-
     now = datetime.now(timezone.utc)
     for ev in events:
-        try:
-            event_dt = datetime.fromisoformat(ev.get("date", "").replace("Z", "+00:00")).astimezone(timezone.utc)
-        except (ValueError, TypeError):
-            continue
-        if timedelta(0) <= event_dt - now <= timedelta(minutes=minutes):
+        event_dt = _event_time(ev)
+        if event_dt and timedelta(0) <= event_dt - now <= timedelta(minutes=minutes):
             return True, f"{ev.get('title', 'USD News Event')} @ {event_dt.astimezone():%H:%M}"
     return True, None
