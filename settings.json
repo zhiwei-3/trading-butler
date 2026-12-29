@@ -105,6 +105,8 @@
     "news_blockade_impacts": [
         "high"
     ],
+    "news_autoclose_enabled": true,
+    "news_autoclose_mins_before": 10,
     "chart_markup": [
         "bos",
         "choch",

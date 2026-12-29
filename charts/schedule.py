@@ -6,6 +6,7 @@ from datetime import timedelta
 import matplotlib.pyplot as plt
 
 from charts.theme import locked, BG, GRID, FG
+from utils.schedule import in_window
 
 # UTC hours, same as /session
 SESSIONS = (("Sydney", 22, 7, "#8e7cc3"), ("Tokyo", 0, 9, "#e06666"),
@@ -69,6 +70,10 @@ def generate_schedule_chart(entries, now_utc, installed=None):
         a.tick_params(colors=FG, labelsize=8)
     for spine in ax.spines.values():
         spine.set_color("#333333")
+    for label, (_, windows, _color) in list(zip(ax.get_yticklabels(), rows))[len(SESSIONS):]:
+        if any(in_window(now, s, e) for s, e in windows):
+            label.set_color("#00e676")
+            label.set_fontweight("bold")
     ax.grid(True, axis="x", color=GRID, linewidth=0.6, zorder=1)
     ax.set_title("Strategy Schedule vs Market Sessions", color="white", fontsize=12, fontweight="bold")
 

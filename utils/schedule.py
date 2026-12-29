@@ -67,3 +67,33 @@ def window_state(hour, start, end):
     if in_window(hour, start, end):
         return True, ((end - hour) % 24) or 24.0
     return False, (start - hour) % 24
+
+
+def next_change(hour, windows):
+    """(is_open, hours until that flips, UTC hour it flips) for one strategy's [(start, end), ...].
+    Adjacent and overlapping windows count as one. (is_open, None, None) if it never flips."""
+    is_open = any(in_window(hour, a, b) for a, b in windows)
+    edges = {x % 24 for w in windows for x in w}
+    for edge in sorted(edges, key=lambda e: (e - hour) % 24 or 24):
+        if any(in_window(edge, a, b) for a, b in windows) != is_open:
+            return is_open, (edge - hour) % 24 or 24.0, edge
+    return is_open, None, None
+
+
+def idle_windows(windows):
+    """UTC [(start, end)] not covered by any window; start > end wraps midnight."""
+    if not windows:
+        return [(0.0, 24.0)]
+    edges = sorted({0.0, 24.0, *(x for w in windows for x in w)})
+    gaps = []
+    for a, b in zip(edges, edges[1:]):
+        if any(in_window(a, s, e) for s, e in windows):
+            continue
+        if gaps and gaps[-1][1] == a:
+            gaps[-1] = (gaps[-1][0], b)
+        else:
+            gaps.append((a, b))
+    if len(gaps) > 1 and gaps[0][0] == 0 and gaps[-1][1] == 24:     # join across midnight
+        first = gaps.pop(0)
+        gaps[-1] = (gaps[-1][0], first[1])
+    return gaps
