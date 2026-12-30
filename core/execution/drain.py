@@ -8,6 +8,7 @@ from core.execution.common import EXEC_LOCK, fixed_lot, wait_for_fill_settle
 from core.execution.gates import trade_slot_blocker, max_open_trades
 from core.execution.intents import take_pending
 from core.execution.orders import open_position
+from core.news_engine import breaking_news_blocker
 from core.mt5 import get_tick
 from utils.logkit import trade_event
 
@@ -64,6 +65,17 @@ def _drain_batch(batch):
             reports.append(f"⏭️ **Execution skipped** — {direction} {symbol} signal ignored, {blocker}")
             continue
 
+        if ALERT_STATE.get("breaking_news_enabled", True):
+            try:
+                news = breaking_news_blocker()
+            except Exception:
+                logging.exception("Breaking news check crashed")
+                news = "breaking news check crashed — failing closed"
+            if news:
+                _skip_intent(intent, dual, news)
+                reports.append(f"📰 **Trade cancelled** — {direction} {symbol}: `{_plain(news)}`")
+                continue
+        
         tick = get_tick(symbol)
         if tick is not None:
             # Signal prices come from MT5 candles, which are BID-based for both directions. Comparing a BUY's

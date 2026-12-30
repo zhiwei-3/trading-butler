@@ -1,6 +1,9 @@
 # core/news_engine.py
-"""USD economic calendar: ForexFactory feed (live guards), TradingView range feed (display only),
-unconditional XAUUSD relevance filter, bias, warnings, blockade, and auto-close window."""
+"""USD economic calendar & breaking news:
+- ForexFactory feed (live calendar guards)
+- TradingView range feed (display only)
+- investingLive & FXStreet RSS feeds (blocking, fail-closed pre-trade shock check)
+Unconditional XAUUSD relevance filter, bias, warnings, blockade, and auto-close window."""
 
 import re
 import json
@@ -8,7 +11,9 @@ import time
 import logging
 import asyncio
 import subprocess
+import xml.etree.ElementTree as ET
 from datetime import datetime, timezone, timedelta
+from email.utils import parsedate_to_datetime
 from urllib.parse import urlencode
 import requests
 from config import ALERT_STATE
@@ -16,12 +21,11 @@ from config import ALERT_STATE
 _FF_URL = "https://nfs.faireconomy.media/ff_calendar_thisweek.json"
 _TV_URL = "https://economic-calendar.tradingview.com/events"
 
-_HEADERS = {
-    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-                  "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
-    "Accept": "application/json",
-}
+_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+       "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
+_HEADERS = {"User-Agent": _UA, "Accept": "application/json"}
 _TV_HEADERS = {**_HEADERS, "Origin": "https://www.tradingview.com"}
+_RSS_HEADERS = {"User-Agent": _UA}
 _TV_IMPACT = {1: "high", 0: "medium", -1: "low"}
 
 _NEWS_CACHE = None
@@ -31,6 +35,21 @@ _CACHE_DURATION = timedelta(minutes=10)
 _TV_CACHE_TTL_S = int(_CACHE_DURATION.total_seconds())
 _FAILED_COOLDOWN = timedelta(seconds=60)
 _WARNED_TTL = timedelta(days=8)
+
+_BREAKING_FEEDS = (
+    "https://investinglive.com/feed",
+    "https://www.fxstreet.com/rss/news",
+)
+_BREAKING_STALE_AFTER = timedelta(hours=3)   # a feed with nothing newer than this is not trusted
+_SHOCK_RE = re.compile(
+    r"\b(?:declares? war|invasion|invades?|air ?strikes?|missiles?|military (?:strikes?|action)|"
+    r"attacks? (?:on|in)|explosions?|nuclear|assassinat\w+|coup|martial law|"
+    r"emergency (?:meeting|rate|cut|hike|statement)|unscheduled|intervention|intervenes?|"
+    r"tariffs?|sanctions|ceasefire|government shutdown|debt ceiling|debt default|"
+    r"bank (?:run|collapse|failure)|flash crash|"
+    r"(?:Powell|Warsh|Fed chair)\b.{0,40}\b(?:resigns?|fired|removed?|dismiss\w*))\b",
+    re.IGNORECASE,
+)
 
 
 # ---------------------------------------------------------------- XAUUSD relevance filter
@@ -96,24 +115,45 @@ def filter_xauusd_events(events, max_tier=2):
 
 # ---------------------------------------------------------------- shared fetching
 
-def _fetch_via_curl(url, headers=None, timeout=8):
+def _fetch_curl_bytes(url, headers=None, timeout=8):
     """Fallback fetcher using system curl to get past Python TLS blocks."""
     try:
         cmd = ["curl", "-s", "-f", "-L", "--max-time", str(timeout)]
         for k, v in (headers or _HEADERS).items():
             cmd += ["-H", f"{k}: {v}"]
-        result = subprocess.run(
-            cmd + [url], capture_output=True, text=True, encoding="utf-8", check=True
-        )
-        raw = (result.stdout or "").strip()
-        if raw.startswith(("{", "[")):
-            return json.loads(raw)
+        result = subprocess.run(cmd + [url], capture_output=True, check=True)
+        return result.stdout or None
+    except Exception as e:
+        logging.warning(f"curl fallback failed ({url}: {e})")
+        return None
+
+
+def _get_bytes(url, headers=None, timeout=8, label="Feed"):
+    """BLOCKING. Fetch raw bytes via requests, falling back to system curl."""
+    hdrs = headers or _HEADERS
+    try:
+        resp = requests.get(url, headers=hdrs, timeout=timeout)
+        resp.raise_for_status()
+        if resp.content:
+            return resp.content
+        logging.warning(f"{label} returned empty body ({url}); trying curl")
+    except Exception as e:
+        logging.warning(f"{label} request failed ({url}: {e}); trying curl")
+    return _fetch_curl_bytes(url, headers=hdrs, timeout=timeout)
+
+
+def _parse_json_bytes(raw):
+    if not raw:
+        return None
+    text = raw.decode("utf-8", errors="replace").strip()
+    if not text.startswith(("{", "[")):
         logging.warning("⚠️ curl fallback returned empty or non-JSON response from calendar API.")
+        return None
+    try:
+        return json.loads(text)
     except json.JSONDecodeError as e:
         logging.warning(f"⚠️ Failed to parse calendar JSON from curl output: {e}")
-    except Exception as e:
-        logging.error(f"curl Fallback Error: {e}")
-    return None
+        return None
 
 
 def _get_json(url, headers=None, timeout=8, label="Calendar"):
@@ -125,7 +165,7 @@ def _get_json(url, headers=None, timeout=8, label="Calendar"):
         return resp.json()
     except Exception as e:
         logging.warning(f"{label} request failed ({e}). Attempting curl fallback...")
-    return _fetch_via_curl(url, headers=hdrs, timeout=timeout)
+    return _parse_json_bytes(_fetch_curl_bytes(url, headers=hdrs, timeout=timeout))
 
 
 # ---------------------------------------------------------------- ForexFactory (live guards)
@@ -205,6 +245,49 @@ def fetch_range(start, end):
     return events
 
 
+# ---------------------------------------------------------------- Breaking news (RSS, fail-closed)
+
+def _rss_headlines(raw):
+    """[(published_utc, title), ...]"""
+    out = []
+    for item in ET.fromstring(raw).iter("item"):
+        try:
+            when = parsedate_to_datetime((item.findtext("pubDate") or "").strip())
+        except (TypeError, ValueError):
+            continue
+        when = when.replace(tzinfo=timezone.utc) if when.tzinfo is None else when.astimezone(timezone.utc)
+        out.append((when, (item.findtext("title") or "").strip()))
+    return out
+
+
+def breaking_news_blocker():
+    """BLOCKING: call from a worker thread. Fails closed.
+    None = clear to trade. Otherwise the reason the trade must be cancelled."""
+    now = datetime.now(timezone.utc)
+    cutoff = now - timedelta(minutes=int(ALERT_STATE.get("breaking_news_lookback_mins", 30)))
+    fresh_feeds = 0
+
+    for url in _BREAKING_FEEDS:
+        raw = _get_bytes(url, _RSS_HEADERS, timeout=4, label="News feed")
+        if not raw:
+            continue
+        try:
+            items = _rss_headlines(raw)
+        except ET.ParseError as e:
+            logging.warning(f"News feed unreadable ({url}: {e})")
+            continue
+        if not items or max(when for when, _ in items) < now - _BREAKING_STALE_AFTER:
+            continue
+        fresh_feeds += 1
+        for when, title in items:
+            if when >= cutoff and _SHOCK_RE.search(title):
+                return f"breaking news: {title[:160]}"
+
+    return None if fresh_feeds else "breaking news could not be checked (no fresh feed)"
+
+
+# ---------------------------------------------------------------- XAUUSD bias
+
 def _event_time(ev):
     """Event time in UTC, or None if unparseable."""
     try:
@@ -212,8 +295,6 @@ def _event_time(ev):
     except (ValueError, TypeError, AttributeError):
         return None
 
-
-# ---------------------------------------------------------------- XAUUSD bias
 
 # (pattern, effect on GOLD of a HIGHER number, category). First match wins.
 _RULES = (
