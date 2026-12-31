@@ -14,9 +14,9 @@ import matplotlib.pyplot as plt
 from matplotlib.lines import Line2D
 
 from config import TF_LABELS
-from charts.theme import locked, BG, GRID, FG, C_SL, C_TP1, C_BE
-from charts.primitives import new_fig, set_time_ticks, stamp, finish
-from charts.outcome import generate_outcome_chart
+from charts.common import locked, BG, GRID, FG, C_SL, C_TP1, C_BE
+from charts.common import new_fig, set_time_ticks, stamp, finish
+from charts.price import generate_outcome_chart
 
 _GREY = "#9e9e9e"
 _MARKERS = {"HIT_SL": "X", "HIT_TP2": "*", "CLOSED_TP1": "*", "CLOSED_BE": "D"}

@@ -1,16 +1,114 @@
-# charts/primitives.py
-"""Figure, candles, axes and label helpers shared by every chart."""
+# charts/common.py
+"""Merged module: theme, timeutil, primitives."""
 
-import io
-
+import functools
+import threading
 import numpy as np
 import pandas as pd
+import io
 import matplotlib.pyplot as plt
 from matplotlib.patches import Rectangle
-
 from config import ALERT_STATE, TF_LABELS
-from charts.theme import BG, GRID, FG, UP, DN
 
+
+# ==================== theme ====================
+
+BG, GRID, FG = "#121212", "#262626", "#e0e0e0"
+UP, DN = "#00c853", "#ff3d00"
+C_ENTRY, C_SL = "#2962ff", "#ff1744"
+C_TP1, C_TP2 = "#00e676", "#00b0ff"
+C_BE, C_SR, C_FVG = "#17a2b8", "#aa00ff", "#e0e0e0"
+C_SUP, C_RES = "#00c853", "#ff3d00"            # Support (Green) / Resistance (Red)
+C_BULL_OB, C_BEAR_OB = "#00e5ff", "#ff4081"    # Bullish OB (Cyan) / Bearish OB (Pink)
+C_PAST = "#8ab4f8"                             # past (historical) trade entries
+
+TERMINAL = ("HIT_SL", "CLOSED_TP1", "HIT_TP2", "CLOSED_BE", "CLOSED_RUNNER_SL")
+STATUS_STYLE = {
+    "HIT_TP1":           ("#28A745", "LEG 1 TP1 HIT — RUNNER ACTIVE"),
+    "CLOSED_TP1":        ("#28A745", "TP1 HIT — FULL CLOSE"),
+    "HIT_TP2":           ("#1E9E4A", "TP2 HIT — FULL TARGET"),
+    "CLOSED_BE":         ("#17A2B8", "RUNNER CLOSED AT BREAK-EVEN"),
+    "CLOSED_RUNNER_SL":  ("#FD7E14", "RUNNER CLOSED AT SL"),
+    "CLOSED_MANUAL":     ("#9E9E9E", "CLOSED MANUALLY"),
+    "HIT_SL":            ("#DC3545", "STOP LOSS HIT"),
+}
+
+# status -> (price field on the trade dict, marker kind) for historical exit markers
+EXIT_RULES = {
+    "HIT_SL":           ("sl", "sl"),
+    "CLOSED_RUNNER_SL": ("sl", "sl"),
+    "CLOSED_TP1":       ("tp1", "tp"),
+    "HIT_TP1":          ("tp1", "tp"),   # leg 1 won, runner still open
+    "HIT_TP2":          ("tp2", "tp"),
+    "CLOSED_BE":        ("entry", "be"),
+}
+
+# matplotlib's pyplot is not thread-safe; every figure is built under this lock.
+CHART_LOCK = threading.RLock()
+
+
+def locked(fn):
+    @functools.wraps(fn)
+    def wrapper(*a, **k):
+        with CHART_LOCK:
+            return fn(*a, **k)
+    return wrapper
+
+
+# ==================== timeutil ====================
+# Time helpers. DB timestamps are TRUE UTC; MT5 candle times are BROKER-SERVER time (epoch labelled as UTC).
+
+_EPOCH = pd.Timestamp("1970-01-01", tz="UTC")
+_ONE_SEC = pd.Timedelta(seconds=1)
+
+
+def utc_epoch(value):
+    """Any timestamp-ish value -> UTC epoch seconds. Naive values are treated as UTC
+    (that's how the DB stores them). Returns None if unparseable."""
+    if value is None:
+        return None
+    try:
+        t = pd.Timestamp(value)
+        if pd.isna(t):
+            return None
+        t = t.tz_localize("UTC") if t.tzinfo is None else t.tz_convert("UTC")
+        return int((t - _EPOCH) // _ONE_SEC)
+    except Exception:
+        return None
+
+
+def series_epoch(times):
+    """Candle 'time' column -> int64 epoch seconds. Resolution-agnostic (ns/us/ms/s)."""
+    idx = pd.DatetimeIndex(pd.to_datetime(times, utc=True))
+    return np.asarray((idx - _EPOCH) // _ONE_SEC, dtype="int64")
+
+
+def resolve_offset(server_offset_s):
+    """Broker-server UTC offset in seconds (add to a UTC epoch to get a server epoch).
+    Callers supply it (core.mt5.get_broker_utc_offset_seconds); None means 'unknown' -> 0."""
+    return int(server_offset_s) if server_offset_s is not None else 0
+
+
+def candle_index(candle_ts, utc_value, offset_s):
+    """
+    Maps a true-UTC timestamp (from the DB) to the candle it occurred in, using
+    floor-binning against BROKER-SERVER candle times. Returns None when the time
+    lies outside the visible window — never clamps to an edge bar.
+    """
+    if candle_ts is None or len(candle_ts) == 0:
+        return None
+    t = utc_epoch(utc_value)
+    if t is None:
+        return None
+    t += int(offset_s)
+    bar = int(np.median(np.diff(candle_ts))) if len(candle_ts) > 1 else 60
+    if t < candle_ts[0] or t >= candle_ts[-1] + max(bar, 1):
+        return None
+    return max(int(np.searchsorted(candle_ts, t, side="right")) - 1, 0)
+
+
+# ==================== primitives ====================
+# Figure, candles, axes and label helpers shared by every chart.
 
 def new_fig(figsize=(10, 5.5)):
     fig, ax = plt.subplots(figsize=figsize, facecolor=BG)

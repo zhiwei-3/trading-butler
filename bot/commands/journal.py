@@ -17,7 +17,7 @@ from core.db import get_dry_run_journal_signals, get_live_signal_links
 from core.mt5 import check_mt5_alive, MT5_LOCK, get_broker_utc_offset_seconds
 from core.account import HISTORY_START
 from core.stats import deal_stats
-from utils.fmt import money, pf_text
+from bot.messaging import money, pf_text
 from charts import generate_journal_chart
 
 

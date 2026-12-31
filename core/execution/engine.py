@@ -1,17 +1,25 @@
-# core/execution/drain.py
-"""Turns queued trade ideas into orders. Everything here is BLOCKING — call via asyncio.to_thread()."""
+# core/execution/engine.py
+"""Merged module: drain, enforcer."""
 
 import logging
 from config import ALERT_STATE
-from core.db import attach_trade_execution, set_signal_status
-from core.execution.common import EXEC_LOCK, fixed_lot, wait_for_fill_settle
-from core.execution.gates import trade_slot_blocker, max_open_trades
-from core.execution.intents import take_pending
-from core.execution.orders import open_position
+from core.db import attach_trade_execution, set_signal_status, get_active_live_signals
+from core.execution.common import (
+    EXEC_LOCK,
+    fixed_lot,
+    wait_for_fill_settle,
+    take_pending,
+    fetch_managed,
+)
+from core.execution.risk import trade_slot_blocker, max_open_trades
+from core.execution.orders import open_position, close_position
 from core.news_engine import breaking_news_blocker
 from core.mt5 import get_tick
 from utils.logkit import trade_event
 
+
+# ==================== drain ====================
+# Turns queued trade ideas into orders. Everything here is BLOCKING — call via asyncio.to_thread().
 
 def execute_pending_intents():
     """BLOCKING. Drains the queue, sends orders, returns Telegram-ready report lines."""
@@ -136,3 +144,44 @@ def _drain_batch(batch):
         reports.append(header + "\n" + "\n".join(f"• {line}" for line in leg_lines))
 
     return reports
+
+
+# ==================== enforcer ====================
+
+def _tickets(sig):
+    return {int(t) for t in (sig["ticket"], sig["ticket2"]) if t}
+
+
+def enforce_single_trade():
+    """
+    Safety net (name kept for callers). The only legal live state is at most `max_open_trades`
+    signals' legs. Closes (a) bot positions not linked to any active signal (e.g. retry duplicates)
+    and (b) positions of every owning signal beyond the oldest N. Returns report lines.
+
+    Only signals that actually OWN an open position count: an older signal whose
+    tickets are already closed (tracker hasn't resolved it yet) must neither be
+    "kept" nor be marked SKIPPED, or it would cost us a freshly opened trade.
+    """
+    if ALERT_STATE.get("trade_dry_run", True):
+        return []
+    cap = max_open_trades()
+    with EXEC_LOCK:
+        positions = fetch_managed()
+        if not positions:
+            return []
+        open_tickets = {int(p.ticket) for p in positions}
+        signals = get_active_live_signals()          # oldest first
+        owners = [s for s in signals if _tickets(s) & open_tickets]
+        keep_owners = owners[:cap]
+        keep_tickets = set().union(*[_tickets(s) for s in keep_owners]) if keep_owners else set()
+
+        out = []
+        for p in sorted(positions, key=lambda p: p.time):
+            if int(p.ticket) in keep_tickets:
+                continue
+            res = close_position(p.ticket)
+            out.append(f"🛑 **Extra position `#{p.ticket}` closed** (max {cap} open trade{'s' if cap != 1 else ''}) — "
+                       f"{'✅' if res['ok'] else '⚠️'} {res['reason']}")
+        for extra in owners[cap:]:
+            set_signal_status(extra["id"], "SKIPPED")
+        return out

@@ -10,7 +10,7 @@ from config import ALERT_STATE, USER_ID
 from bot.registry import job
 from bot.messaging import send_text, md_safe
 from core.execution import close_all_managed
-from core.execution.positions import fetch_managed
+from core.execution.common import fetch_managed
 from core.news_engine import fetch_economic_events, high_impact_within
 from utils.logkit import trade_event
 

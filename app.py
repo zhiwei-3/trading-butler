@@ -11,7 +11,7 @@ from config import TELEGRAM_TOKEN, USER_ID, ALERT_STATE
 from core.db import init_db
 from core.mt5 import init_mt5
 from bot.registry import install, bot_commands, start_all_jobs, JOBS, COMMANDS
-from bot.audit import actor
+from bot.auth import actor
 from utils.logkit import system, kv
 import bot.commands   # noqa: F401  registers every @command / @callback
 import bot.jobs       # noqa: F401  registers every @job

@@ -15,7 +15,7 @@ from core.execution import (
     list_managed_positions, close_position, close_all_managed,
     modify_position_sltp,
 )
-from utils.fmt import money
+from bot.messaging import money
 from bot.messaging import md_safe
 
 

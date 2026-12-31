@@ -6,9 +6,9 @@
 """
 
 from core.mt5.gateway import mt5, MT5_LOCK
-from core.mt5.terminal import init_mt5, check_mt5_alive, get_gold_symbol
-from core.mt5.market import tf_const, fetch_candles, fetch_history, get_tick
-from core.mt5.clock import get_broker_utc_offset_seconds
+from core.mt5.client import init_mt5, check_mt5_alive, get_gold_symbol
+from core.mt5.client import tf_const, fetch_candles, fetch_history, get_tick
+from core.mt5.client import get_broker_utc_offset_seconds
 
 __all__ = [
     "mt5", "MT5_LOCK", "init_mt5", "check_mt5_alive", "get_gold_symbol",

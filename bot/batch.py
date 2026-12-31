@@ -20,7 +20,7 @@ from telegram.ext import ApplicationHandlerStop, ContextTypes
 from config import USER_ID
 from bot.registry import COMMANDS
 from bot.messaging import reply_md, fit_lines
-from bot.audit import in_batch, actor
+from bot.auth import in_batch, actor
 from utils.logkit import audit
 
 BATCHABLE = {"set", "timeframe", "strategy", "scanner", "heartbeat"}

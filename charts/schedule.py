@@ -5,7 +5,7 @@ from datetime import timedelta
 
 import matplotlib.pyplot as plt
 
-from charts.theme import locked, BG, GRID, FG
+from charts.common import locked, BG, GRID, FG
 from utils.schedule import in_window
 
 # UTC hours, same as /session

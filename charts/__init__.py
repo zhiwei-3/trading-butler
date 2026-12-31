@@ -6,12 +6,12 @@ chart needs, including the broker UTC offset (server_offset_s)."""
 import matplotlib
 matplotlib.use("Agg")          # headless backend; must run before anything imports pyplot
 
-from .theme import CHART_LOCK
-from .snapshot import generate_chart_snapshot
-from .alert import generate_signal_chart
-from .outcome import generate_outcome_chart
-from .journal import generate_journal_chart
-from .equity import generate_equity_chart
+from .common import CHART_LOCK
+from .price import generate_chart_snapshot
+from .price import generate_signal_chart
+from .price import generate_outcome_chart
+from .performance import generate_journal_chart
+from .performance import generate_equity_chart
 from .backtest import build_backtest_charts, generate_backtest_trade_chart
 
 __all__ = [

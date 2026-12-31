@@ -27,18 +27,18 @@ Modules:  common · positions · sizing · intents · gates · broker · orders 
 """
 
 from core.execution.common import MAX_SEND_RETRIES
-from core.execution.positions import list_managed_positions, position_by_ticket
-from core.execution.sizing import calc_risk_lots
-from core.execution.intents import request_execution, pending_intent_count
-from core.execution.gates import trade_slot_blocker
+from core.execution.common import list_managed_positions, position_by_ticket
+from core.execution.risk import calc_risk_lots
+from core.execution.common import request_execution, pending_intent_count
+from core.execution.risk import trade_slot_blocker
 from core.execution.orders import (
     open_position, modify_position_sltp, close_position, close_all_managed,
     trail_leg_to_breakeven, force_close_leg,
 )
-from core.execution.reconcile import reconcile_exit, position_realized_pnl
-from core.execution.pnl import summarize_outcome_pnl
-from core.execution.drain import execute_pending_intents
-from core.execution.enforcer import enforce_single_trade
+from core.execution.results import reconcile_exit, position_realized_pnl
+from core.execution.results import summarize_outcome_pnl
+from core.execution.engine import execute_pending_intents
+from core.execution.engine import enforce_single_trade
 
 __all__ = [
     "MAX_SEND_RETRIES", "list_managed_positions", "position_by_ticket", "calc_risk_lots",

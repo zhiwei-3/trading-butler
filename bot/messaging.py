@@ -1,9 +1,12 @@
 # bot/messaging.py
-"""Telegram send/edit helpers: Markdown first, plain-text fallback, never raise on delivery failure."""
+"""Merged module: messaging, fmt."""
 
 import logging
-
 from telegram.error import BadRequest, TelegramError
+
+
+# ==================== messaging ====================
+# Telegram send/edit helpers: Markdown first, plain-text fallback, never raise on delivery failure.
 
 SAFE_BUDGET = 3900       # leave headroom under Telegram's 4096-char message limit
 CAPTION_LIMIT = 1024
@@ -93,3 +96,17 @@ async def edit_md(query, text, reply_markup=None):
         except BadRequest as e2:
             if "not modified" not in str(e2).lower():
                 raise
+
+
+# ==================== fmt ====================
+# Small pure display helpers shared by the Telegram commands.
+
+def money(v, curr):
+    return f"{v:+,.2f} {curr}"
+
+
+def pf_text(st):
+    """Profit factor text from a deal_stats() dict: '∞' when there are wins but no losses, '—' with no wins."""
+    if st["pf"] is not None:
+        return f"{st['pf']}"
+    return "∞" if st["wins"] else "—"

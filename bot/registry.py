@@ -23,7 +23,7 @@ from telegram.ext import (Application, CallbackQueryHandler, CommandHandler, Con
                           MessageHandler, filters)
 
 from bot.auth import admin_only
-from bot.audit import audited, actor, observe_message
+from bot.auth import audited, actor, observe_message
 from utils.logkit import audit, system
 
 # group -> icon, in display order. Commands in an unlisted group are shown after these.
