@@ -9,6 +9,7 @@ from core.mt5 import check_mt5_alive, get_gold_symbol, get_tick
 from core.execution import list_managed_positions
 from core.guards import active_blocks
 from core.guards.spread import pips_of_spread
+from core.news_engine import fetch_economic_events
 from bot.messaging import md_safe
 
 
@@ -66,4 +67,6 @@ async def build_status_snapshot() -> str:
     cooldown = await asyncio.to_thread(get_sl_cooldown_remaining_s)
     if cooldown > 0:
         blocks.append(f"⏸️ SL cooldown: {cooldown / 60:.0f}m left")
+    if await fetch_economic_events(impact_level="all") is None:
+        blocks.append("⚠️ News calendar unavailable (not blocking)")
     return "\n".join(lines + blocks)

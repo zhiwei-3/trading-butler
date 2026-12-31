@@ -8,6 +8,7 @@ Unconditional XAUUSD relevance filter, bias, warnings, blockade, and auto-close 
 import re
 import json
 import time
+import threading
 import logging
 import asyncio
 import subprocess
@@ -29,7 +30,10 @@ _RSS_HEADERS = {"User-Agent": _UA}
 _TV_IMPACT = {1: "high", 0: "medium", -1: "low"}
 
 _NEWS_CACHE = None
-_LAST_FETCH_TIME = None
+_LAST_OK = None             # last successful download
+_LAST_ATTEMPT = None
+_MAX_STALE = timedelta(hours=6)
+_CALENDAR_LOCK = threading.Lock()
 _TV_CACHE = {}          # url -> (monotonic time, filtered events)
 _CACHE_DURATION = timedelta(minutes=10)
 _TV_CACHE_TTL_S = int(_CACHE_DURATION.total_seconds())
@@ -171,20 +175,24 @@ def _get_json(url, headers=None, timeout=8, label="Calendar"):
 # ---------------------------------------------------------------- ForexFactory (live guards)
 
 def _fetch_calendar_sync():
-    """BLOCKING. 10-minute cache, 60 s retry throttle, stale copy served on failure."""
-    global _NEWS_CACHE, _LAST_FETCH_TIME
-    now = datetime.now(timezone.utc)
+    """BLOCKING. 10-minute cache, 60 s retry throttle, stale copy served for up to 6 h.
+    Returns None when there is no trustworthy calendar."""
+    global _NEWS_CACHE, _LAST_OK, _LAST_ATTEMPT
+    with _CALENDAR_LOCK:
+        now = datetime.now(timezone.utc)
+        if _LAST_OK and now - _LAST_OK < _CACHE_DURATION:
+            return _NEWS_CACHE
 
-    if _NEWS_CACHE is not None and _LAST_FETCH_TIME and now - _LAST_FETCH_TIME < _CACHE_DURATION:
-        return _NEWS_CACHE
-    if _LAST_FETCH_TIME and now - _LAST_FETCH_TIME < _FAILED_COOLDOWN:
-        return _NEWS_CACHE
+        if not (_LAST_ATTEMPT and now - _LAST_ATTEMPT < _FAILED_COOLDOWN):
+            _LAST_ATTEMPT = now
+            data = _get_json(_FF_URL, _HEADERS, timeout=5, label="ForexFactory calendar")
+            if isinstance(data, list) and data:
+                _NEWS_CACHE, _LAST_OK = data, now
+                return data
 
-    data = _get_json(_FF_URL, _HEADERS, timeout=5, label="ForexFactory calendar")
-    _LAST_FETCH_TIME = now          # stamp every attempt so failures are throttled too
-    if isinstance(data, list) and data:
-        _NEWS_CACHE = data
-    return _NEWS_CACHE
+        if _LAST_OK and now - _LAST_OK < _MAX_STALE:
+            return _NEWS_CACHE
+        return None
 
 
 async def fetch_economic_events(impact_level="high", currency="USD", max_tier=2):
