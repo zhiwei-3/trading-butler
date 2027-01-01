@@ -16,12 +16,13 @@ from bot.messaging import send_text, send_alert
 from bot.jobs.circuit_breaker import evaluate_circuit_breaker
 from core import outcomes
 from core.db import (
-    get_tracked_signals, update_signal_statuses, mark_leg2_be_moved, get_recent_trades_for_chart,
+    get_tracked_signals, update_signal_statuses, mark_leg2_be_moved, get_recent_trades_for_chart, set_realized_r
 )
 from core.mt5 import get_gold_symbol, fetch_candles, get_broker_utc_offset_seconds
 from core.execution import (
     reconcile_exit, trail_leg_to_breakeven, force_close_leg, enforce_single_trade, summarize_outcome_pnl,
 )
+from core.execution.results import manual_close_r
 from charts import generate_outcome_chart
 from utils.logkit import trade_event
 
@@ -159,6 +160,10 @@ async def signal_outcome_tracker_job(context: ContextTypes.DEFAULT_TYPE):
                 be_done.append(sig["id"])
         if tr.close_leg2_reason:
             extra_note = await _close_runner(sig, tr.close_leg2_reason)
+
+        if tr.new_status == "CLOSED_MANUAL":
+            r = await asyncio.to_thread(manual_close_r, sig)
+            await asyncio.to_thread(set_realized_r, sig["id"], r)
 
         status_writes.append((tr.new_status, now_str, sig["id"]))
         trade_event("outcome", signal=sig["id"], dir=sig["direction"], status=tr.new_status,

@@ -114,6 +114,16 @@ def position_by_ticket(ticket):
     return positions[0] if positions else None
 
 
+def query_position(ticket):
+    """(query_ok, position or None)."""
+    with MT5_LOCK:
+        positions = mt5.positions_get(ticket=int(ticket))
+        err = mt5.last_error() if positions is None else None
+    if positions is None and not (err and err[0] == getattr(mt5, "RES_S_OK", 1)):
+        return False, None
+    return True, positions[0] if positions else None
+
+
 # ==================== intents ====================
 # The queue strategies push trade ideas into. Pure bookkeeping: never touches MT5.
 

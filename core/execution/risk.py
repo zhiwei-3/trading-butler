@@ -103,8 +103,8 @@ def preflight(symbol, bypass_position_cap=False, dry=None):
 
         day_n = count_live_trades_today()
         day_cap = int(ALERT_STATE.get("max_daily_trades", 5))
-        if not dry and day_n >= day_cap:
-            return False, f"Daily execution cap reached ({day_n}/{day_cap})."
+        if not dry and (day_n is None or day_n >= day_cap):
+            return False, f"Daily execution cap reached or unverifiable ({day_n}/{day_cap})."
     return True, ""
 
 

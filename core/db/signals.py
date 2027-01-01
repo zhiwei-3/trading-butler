@@ -71,6 +71,12 @@ def set_signal_status(signal_id, status):
         conn.commit()
 
 
+def set_realized_r(signal_id, r):
+    with get_db_connection() as conn:
+        conn.execute("UPDATE signals SET realized_r = ? WHERE id = ?", (r, signal_id))
+        conn.commit()
+        
+
 def get_tracked_signals():
     """Signals whose outcome is still being tracked (PENDING, or dual with a running runner)."""
     with get_db_connection() as conn:

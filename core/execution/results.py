@@ -125,6 +125,26 @@ def _manual_close_pnl(sig):
     return "💰 **Trade P&L (manual close)**\n" + "\n".join(lines)
 
 
+def manual_close_r(sig):
+    """Realised R over the live legs of a trade closed outside SL/TP. None if unknown."""
+    order_type = mt5.ORDER_TYPE_BUY if sig["direction"] == "BUY" else mt5.ORDER_TYPE_SELL
+    pnl_total = risk_total = 0.0
+    for k in ("", "2"):
+        ticket, lots = sig.get("ticket" + k), sig.get("lots" + k)
+        if sig.get("exec_mode" + k) != "LIVE" or not ticket:
+            continue
+        pnl = position_realized_pnl(ticket)
+        if pnl is None or not lots:
+            return None
+        entry = float(sig.get("fill_price" + k) or sig["entry_price"])
+        risk = mt5.order_calc_profit(order_type, sig["symbol"], float(lots), entry, float(sig["sl_price"]))
+        if risk is None:
+            return None
+        pnl_total += pnl
+        risk_total += abs(risk)
+    return round(pnl_total / risk_total, 2) if risk_total > 0 else None
+
+
 def summarize_outcome_pnl(sig, new_status):
     """
     BLOCKING. Telegram-ready P&L block for the legs a status transition closed

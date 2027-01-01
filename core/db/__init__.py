@@ -9,7 +9,7 @@ Schema changes are versioned migrations in core/db/migrations.py.
 from core.db.connection import get_db_connection, utc_now_str
 from core.db.migrations import init_db, migrate, current_version, latest_version
 from core.db.signals import (
-    log_signal_to_db, attach_trade_execution, mark_leg2_be_moved, set_signal_status,
+    log_signal_to_db, attach_trade_execution, mark_leg2_be_moved, set_signal_status, set_realized_r,
     get_tracked_signals, update_signal_statuses, get_open_dry_run_signals, get_active_live_signals,
     get_open_executed_signals, get_dry_run_journal_signals, get_live_signal_links,
     get_recent_trades_for_chart,
@@ -24,7 +24,7 @@ from core.db.sweeps import (
 
 __all__ = [
     "get_db_connection", "utc_now_str", "init_db", "migrate", "current_version", "latest_version",
-    "log_signal_to_db", "attach_trade_execution", "mark_leg2_be_moved", "set_signal_status",
+    "log_signal_to_db", "attach_trade_execution", "mark_leg2_be_moved", "set_signal_status", "set_realized_r",
     "get_tracked_signals", "update_signal_statuses", "get_open_dry_run_signals", "get_active_live_signals",
     "get_open_executed_signals", "get_dry_run_journal_signals", "get_live_signal_links",
     "get_recent_trades_for_chart",

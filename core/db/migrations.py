@@ -155,12 +155,18 @@ def _v5_sweep_result_window(conn):
     _add_column(conn, "sweep_results", "window_text", "TEXT")
 
 
+def _v6_realized_r(conn):
+    """Realised R of trades closed outside SL/TP, for the circuit breaker."""
+    _add_column(conn, "signals", "realized_r", "REAL")
+
+
 MIGRATIONS = (
     (1, "baseline schema", _v1_baseline),
     (2, "status/created_at indexes", _v2_status_indexes),
     (3, "signal strategy column", _v3_signal_strategy),
     (4, "sweep window column", _v4_sweep_window),
     (5, "sweep result window column", _v5_sweep_result_window),
+    (6, "signal realized R", _v6_realized_r),
 )
 
 

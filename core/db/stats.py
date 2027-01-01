@@ -29,7 +29,7 @@ def count_live_trades_today():
             ).fetchone()
         return int(row["n"] or 0) if row else 0
     except Exception:
-        return 0
+        return None
 
 
 def get_signal_stats():
@@ -41,13 +41,13 @@ def get_signal_stats():
 
 
 def get_daily_performance_stats():
-    """Today's CLOSED trade performance (local day, PC timezone). R is computed from each signal's real levels,
-    using the same model as the backtester (dual: TP1/2 leg-averages; BE runner = tp1_r/2)."""
+    """Today's closed trade performance (local day). R comes from each signal's levels;
+    manual closes use the stored realised R (unknown counts as -1R)."""
     today_start = local_day_start_utc_str()
     with get_db_connection() as conn:
         rows = conn.execute(
-            "SELECT status, entry_price, sl_price, tp1_price, tp2_price FROM signals "
-            "WHERE status IN ('CLOSED_TP1', 'HIT_TP2', 'CLOSED_BE', 'HIT_SL') "
+            "SELECT status, entry_price, sl_price, tp1_price, tp2_price, realized_r FROM signals "
+            "WHERE status IN ('CLOSED_TP1', 'HIT_TP2', 'CLOSED_BE', 'HIT_SL', 'CLOSED_MANUAL') "
             "AND updated_at >= ? ORDER BY updated_at ASC, id ASC",
             (today_start,)
         ).fetchall()
@@ -59,27 +59,27 @@ def get_daily_performance_stats():
         tp2_r = abs(row["tp2_price"] - row["entry_price"]) / sl_dist if sl_dist > 0 else 0.0
         status = row["status"]
 
-        if status == 'HIT_SL':
+        if status == "HIT_SL":
+            r = -1.0
+        elif status == "CLOSED_TP1":
+            r = tp1_r
+        elif status == "HIT_TP2":
+            r = (tp1_r + tp2_r) / 2
+        elif status == "CLOSED_BE":
+            r = tp1_r / 2
+        else:
+            r = row["realized_r"] if row["realized_r"] is not None else -1.0
+
+        net_r += r
+        if r < 0:
             today_losses += 1
             consecutive_losses += 1
-            net_r -= 1.0
-            continue
+        elif r > 0:
+            today_wins += 1
+            consecutive_losses = 0
 
-        today_wins += 1
-        consecutive_losses = 0
-        if status == 'CLOSED_TP1':
-            net_r += tp1_r
-        elif status == 'HIT_TP2':
-            net_r += (tp1_r + tp2_r) / 2
-        elif status == 'CLOSED_BE':
-            net_r += tp1_r / 2
-
-    return {
-        "consecutive_losses": consecutive_losses,
-        "net_r": round(net_r, 2),
-        "today_wins": today_wins,
-        "today_losses": today_losses,
-    }
+    return {"consecutive_losses": consecutive_losses, "net_r": round(net_r, 2),
+            "today_wins": today_wins, "today_losses": today_losses}
 
 
 def get_sl_cooldown_remaining_s():
@@ -98,7 +98,7 @@ def get_sl_cooldown_remaining_s():
             row = conn.execute("SELECT MAX(updated_at) AS t FROM signals WHERE status = 'HIT_SL'").fetchone()
     except Exception as e:
         logging.warning(f"Cooldown lookup failed: {e}")
-        return 0.0
+        return mins * 60
     if not row or not row["t"]:
         return 0.0
     try:

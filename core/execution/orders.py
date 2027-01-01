@@ -16,6 +16,7 @@ from core.execution.common import (
     rc_text,
     fetch_managed,
     position_by_ticket,
+    query_position
 )
 from core.execution.risk import preflight
 from utils.logkit import trade_event
@@ -403,9 +404,10 @@ def close_all_managed(symbol=None):
 # ---------------------------------------------------------------- leg management
 
 def trail_leg_to_breakeven(ticket, entry_price):
-    """Moves the leg's SL to its REAL open price (the signal price is bid-based, so a BUY filled at the ask
-    would otherwise get a 'break-even' stop one spread below true break-even)."""
-    pos = position_by_ticket(ticket)
+    """Moves the leg's SL to its real open price."""
+    ok, pos = query_position(ticket)
+    if not ok:
+        return False, "SL → BE: ⚠️ MT5 query failed, will retry."
     if pos is None:
         return True, "Leg already closed by the broker — nothing to trail."
     be = float(pos.price_open) if pos.price_open else float(entry_price)
@@ -414,10 +416,10 @@ def trail_leg_to_breakeven(ticket, entry_price):
 
 
 def force_close_leg(ticket, reason_label="invalidated"):
-    """Closes a leg immediately at market — used when its sibling leg just hit
-    SL, so the whole trade idea is invalidated and the runner shouldn't be left
-    dangling on its own."""
-    pos = position_by_ticket(ticket)
+    """Closes a leg at market when its sibling invalidates the trade."""
+    ok, pos = query_position(ticket)
+    if not ok:
+        return f"Force-close ({reason_label}): ⚠️ MT5 query failed — check this position."
     if pos is None:
         return f"Leg already closed — nothing to do ({reason_label})."
     res = close_position(ticket)
